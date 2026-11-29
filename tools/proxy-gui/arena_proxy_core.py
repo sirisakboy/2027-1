@@ -28,18 +28,36 @@ from typing import Iterable, Sequence
 APP = "arena-proxy"
 VERSION = "1.0.0"
 
-# ค่า no_proxy ที่ปลอดภัยและจำเป็นเสมอ (ห้ามตัด localhost ออก ไม่งั้น portal/VPN พัง)
+# ค่า no_proxy ที่ปลอดภัยและจำเป็น
+#
+# ⚠️ สำคัญ: no_proxy **ไม่รองรับ CIDR** ตามสเปก (RFC 7230 / getproxies ของ Python)
+#    ค่าเดิม "10.0.0.0/8, 192.168.0.0/16" จึงไม่มีผลเลย —
+#    พิสูจน์แล้ว: proxy_bypass("192.168.43.1") คืน False ทั้งที่ควรข้าม
+#    ผลจริง: ตอนแชร์เน็ตจากมือถือ แอปจะยิงเกตเวย์ (192.168.43.1) ผ่าน proxy
+#    ซึ่งไม่มีอะไรฟัง → timeout เงียบ ๆ → "บางทีก็ใช้ไม่ได้"
+#
+#    จึงต้องใส่ "IP จริง" ของเกตเวย์/ปลายทางที่ต้องข้าม
 DEFAULT_NO_PROXY = [
     "localhost",
     "127.0.0.1",
     "::1",
     "*.local",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "100.64.0.0/10",   # CGNAT — กัน proxy loop กับเน็ตบ้าน
-    "10.8.0.0/24",     # WireGuard ของ Arena VPN
-    "10.9.0.0/24",     # OpenVPN ของ Arena VPN
+    # เกตเวย์ที่พบบ่อยเมื่อแชร์เน็ตจากมือถือ (ต้องข้าม ไม่งั้นเข้า admin ไม่ได้)
+    "192.168.43.1",    # Android hotspot
+    "192.168.42.129",  # Android USB tethering (บางรุ่น)
+    "172.20.10.1",     # iPhone hotspot
+    "10.0.0.1",        # เกตเวย์บ้าน/ออฟฟิศที่พบบ่อย
+    "192.168.1.1",
+    "192.168.0.1",
+    # ปลายทางของ Arena VPN (IP ตรง ไม่ใช่ CIDR)
+    "10.8.0.1",
+    "10.9.0.1",
+    "10.9.1.1",
+]
+
+# ค่า CIDR ที่ "ควร" ข้ามแต่ no_proxy ทำไม่ได้ — ใช้แค่แสดงคำเตือนใน GUI
+CIDR_NOTES = [
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 ]
 
 RC_MARK_BEGIN = "# >>> arena-proxy >>>"
@@ -90,6 +108,7 @@ class ProxyState:
     apply_gnome: bool = True
     apply_xfce: bool = True
     apply_apt: bool = False
+    restore_on_exit: bool = True      # คืนค่าเดิมเมื่อปิดโปรแกรม
 
     def url(self) -> str:
         scheme = "socks5h" if self.kind == "socks5" else "http"
@@ -241,9 +260,26 @@ def build_xfconf_off() -> list[list[str]]:
 
 # ──────────────────────────────────────────── environment / shell ──
 def build_env_vars(state: ProxyState) -> dict[str, str]:
-    """ตัวแปรที่ต้อง export — ทั้งตัวพิมพ์เล็กและใหญ่ (บางโปรแกรมอ่านตัวเล็กเท่านั้น)"""
+    """ตัวแปรที่ต้อง export — ทั้งตัวพิมพ์เล็กและใหญ่ (บางโปรแกรมอ่านตัวเล็กเท่านั้น)
+
+    ⚠️ http_proxy / https_proxy **ต้องเป็น http:// scheme เท่านั้น**
+       curl, wget, apt, git ไม่รู้จัก "socks5h://" ใน http_proxy
+       (เดิมเขียน socks5h:// ลงไป → apt/curl พังทันที)
+       SOCKS5 ให้ใส่ใน all_proxy ซึ่งเครื่องมือสมัยใหม่รองรับ
+    """
     url = state.url()
     no_proxy = ",".join(state.no_proxy)
+
+    if state.kind == "socks5":
+        # SOCKS5: http_proxy ชี้ HTTP proxy เดียวกันถ้ามี ไม่งั้นปล่อยว่าง
+        # all_proxy คือช่องทางที่ถูกต้องสำหรับ SOCKS
+        env = {
+            "all_proxy": url, "ALL_PROXY": url,
+            "no_proxy": no_proxy, "NO_PROXY": no_proxy,
+        }
+        # ไม่ตั้ง http_proxy/https_proxy เป็น socks5h:// — ปล่อยให้ผู้ใช้ตั้งเองถ้าต้องการ
+        return env
+
     env = {
         "http_proxy": url,
         "https_proxy": url,
@@ -252,11 +288,6 @@ def build_env_vars(state: ProxyState) -> dict[str, str]:
         "no_proxy": no_proxy,
         "NO_PROXY": no_proxy,
     }
-    if state.kind == "socks5":
-        env.update({
-            "all_proxy": url, "ALL_PROXY": url,
-            "ftp_proxy": url, "FTP_PROXY": url,
-        })
     return env
 
 
@@ -511,10 +542,124 @@ def load_state(home: Path | None = None) -> ProxyState:
     return ProxyState(**{k: v for k, v in d.items() if k in known})
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# ระบบสำรองค่าเดิมของระบบ (snapshot) — เก็บ "ทุกชั้น" ไม่ใช่แค่ GNOME
+#
+# เหตุผล: เดิมเก็บแค่ gsettings → กด OFF แล้ว XFCE/env/apt ยังค้างอยู่
+#         และไม่มีการคืนค่าเมื่อปิดโปรแกรม/รีบูท
+#
+# รูปแบบไฟล์ (version 2):
+#   {
+#     "_version": 2,
+#     "_created": "2026-11-29T01:45:00Z",
+#     "gnome": {"org.gnome.system.proxy mode": "'none'", ...},
+#     "xfce":  {"/system/proxy/mode": "none", "/system/proxy/http/host": "...", ...},
+#     "env":   {"http_proxy": "...", "no_proxy": "..."},     # ค่าที่มีอยู่ก่อน
+#     "env_sh_existed": false,                                # env.sh เคยมีไหม
+#     "apt_conf_existed": false,                              # 95arena-proxy เคยมีไหม
+#   }
+# ══════════════════════════════════════════════════════════════════════════════
+
+SNAP_VERSION = 2
+
+# คีย์ XFCE ที่เราอาจแก้ — ต้องเก็บทั้งหมดเพื่อคืนค่าได้ครบ
+XFC_KEYS = [
+    ("mode", "string"),
+    ("http/host", "string"), ("http/port", "int"),
+    ("https/host", "string"), ("https/port", "int"),
+    ("socks/host", "string"), ("socks/port", "int"),
+    ("use_same_proxy", "bool"),
+    ("ignore-hosts", "string"),
+]
+
+# ตัวแปร env ที่เราอาจตั้ง — เก็บค่าเดิมไว้ทุกลูก
+ENV_KEYS = [
+    "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+    "no_proxy", "NO_PROXY",
+    "all_proxy", "ALL_PROXY", "ftp_proxy", "FTP_PROXY",
+]
+
+
+def read_xfconf_snapshot(home: Path | None = None) -> dict:
+    """อ่านค่า XFCE proxy ปัจจุบัน (เฉพาะคีย์ที่มีอยู่จริง)"""
+    snap: dict[str, str] = {}
+    if not have("xfconf-query"):
+        return snap
+    for key, _typ in XFC_KEYS:
+        prop = f"{XFC_PROXY}/{key}"
+        r = run(["xfconf-query", "-c", "xfce4-session", "-p", prop])
+        if r.returncode == 0:
+            val = (r.stdout or "").strip()
+            if val != "":
+                snap[prop] = val
+    return snap
+
+
+def read_env_snapshot(environ: dict | None = None) -> dict:
+    """อ่านค่า proxy ใน env ปัจจุบัน (จาก GUI จะได้ env ของเดสก์ท็อป)"""
+    src = environ if environ is not None else os.environ
+    out: dict[str, str] = {}
+    for k in ENV_KEYS:
+        v = src.get(k)
+        if v:
+            out[k] = v
+    return out
+
+
+def take_snapshot(home: Path | None = None, *, environ: dict | None = None) -> dict:
+    """เก็บค่าเดิมของ "ทุกชั้น" ก่อนแก้ไข — เรียกครั้งเดียวก่อน Apply ครั้งแรก
+
+    ไม่ทับ snapshot ที่มีอยู่แล้ว (ค่าเดิมจริงต้องเป็นค่า "ก่อน" proxy ของเรา)
+    """
+    h = Path(home or Path.home())
+    return {
+        "_version": SNAP_VERSION,
+        "_created": _utc_now(),
+        "gnome": read_gsettings_snapshot(),
+        "xfce": read_xfconf_snapshot(h),
+        "env": read_env_snapshot(environ),
+        "env_sh_existed": env_sh_path(h).exists(),
+        "env_sh_content": _read_text_safe(env_sh_path(h)),
+        "apt_conf_existed": Path(APT_FILE).exists(),
+    }
+
+
+def _utc_now() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_text_safe(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _write_text_safe(p: Path, text: str, mode: int = 0o644) -> bool:
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        try:
+            p.chmod(mode)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+
+
 def save_snapshot(snap: dict, home: Path | None = None) -> None:
     p = snapshot_path(home)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+    # เขียนแบบ atomic — snapshot เสียหายคือกู้ค่าเดิมไม่ได้
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    os.replace(tmp, p)
 
 
 def load_snapshot(home: Path | None = None) -> dict:
@@ -522,9 +667,47 @@ def load_snapshot(home: Path | None = None) -> dict:
     if not p.exists():
         return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+    if not isinstance(raw, dict):
+        return {}
+    # รองรับ snapshot เวอร์ชัน 1 (แบน: {"schema key": value}) เพื่อไม่ให้ผู้ใช้เดิมเสียค่า
+    if raw.get("_version") != SNAP_VERSION:
+        looks_v1 = raw and all(isinstance(v, str) and " " in k for k, v in raw.items())
+        if looks_v1:
+            return {"_version": 1, "gnome": raw, "xfce": {}, "env": {},
+                    "env_sh_existed": False, "apt_conf_existed": False}
+        return raw
+    return raw
+
+
+def snapshot_age_str(snap: dict) -> str:
+    """บอกว่าสำรองไว้เมื่อไร (ภาษาไทย)"""
+    created = snap.get("_created") or ""
+    if not created:
+        return "ไม่ทราบเวลา"
+    return created
+
+
+def build_snapshot_restore(snap: dict) -> list[list[str]]:
+    """สร้างคำสั่งคืนค่าเดิมทุกชั้นจาก snapshot (GNOME + XFCE)"""
+    cmds: list[list[str]] = []
+    # GNOME
+    cmds += build_gsettings_restore(snap.get("gnome") or {})
+    # XFCE — ต้องรู้ชนิดของค่าเพื่อสั่ง -t ให้ถูก
+    type_map = dict(XFC_KEYS)
+    for prop, val in (snap.get("xfce") or {}).items():
+        key = prop.replace(f"{XFC_PROXY}/", "", 1)
+        typ = type_map.get(key, "string")
+        if typ == "string":
+            # xfconf string เก็บโดยไม่มี quote
+            cmds.append(["xfconf-query", "-c", "xfce4-session", "-p", prop,
+                         "-n", "-t", "string", "-s", val])
+        else:
+            cmds.append(["xfconf-query", "-c", "xfce4-session", "-p", prop,
+                         "-n", "-t", typ, "-s", val])
+    return cmds
 
 
 # ─────────────────────────────────────── apply / clear ──
@@ -544,11 +727,26 @@ def apply_state(state: ProxyState, home: Path | None = None, *, dry_run: bool = 
 
     state.enabled = True
 
-    # 1) เก็บค่าเดิมไว้ก่อน "ครั้งแรกครั้งเดียว" เพื่อคืนค่าได้ภายหลัง
+    # 1) สำรองค่าเดิมของ "ทุกชั้น" ก่อนแก้ — ครั้งแรกครั้งเดียว
+    #    (ถ้าทับทุกครั้ง ค่าที่สำรองได้จะเป็นค่า proxy ของเราเอง ไม่ใช่ค่าของผู้ใช้)
     snapfile = snapshot_path(home)
-    if not dry_run and not snapfile.exists() and have("gsettings"):
-        save_snapshot(read_gsettings_snapshot(), home)
-        results.append(StepResult(True, "สำรองค่าเดิม", str(snapfile)))
+    if not dry_run:
+        existing = load_snapshot(home)
+        if not existing:
+            snap = take_snapshot(home)
+            save_snapshot(snap, home)
+            n_g = len(snap.get("gnome") or {})
+            n_x = len(snap.get("xfce") or {})
+            n_e = len(snap.get("env") or {})
+            results.append(StepResult(
+                True, "สำรองค่าเดิมของระบบ",
+                f"GNOME {n_g} · XFCE {n_x} · env {n_e} → {snapfile.name}",
+            ))
+        else:
+            results.append(StepResult(
+                True, "สำรองค่าเดิมของระบบ",
+                f"มีอยู่แล้ว ({snapshot_age_str(existing)}) — ไม่ทับ",
+            ))
 
     # 2) GNOME
     if state.apply_gnome:
@@ -614,51 +812,330 @@ def apply_state(state: ProxyState, home: Path | None = None, *, dry_run: bool = 
 
 
 def clear_state(state: ProxyState | None = None, home: Path | None = None, *,
-                dry_run: bool = False) -> list[StepResult]:
-    """ปิด proxy ทุกชั้น + คืนค่าเดิมถ้ามี snapshot"""
+                dry_run: bool = False, restore: bool = True) -> list[StepResult]:
+    """ปิด proxy ทุกชั้น + คืนค่าเดิมจาก snapshot (ทุกชั้น ไม่ใช่แค่ GNOME)
+
+    restore=False → ตั้ง mode=none เฉย ๆ (ไม่คืนค่าเดิม)
+    """
     results: list[StepResult] = []
     st = state or load_state(home)
     st.enabled = False
+    snap = load_snapshot(home) if restore else {}
+    h = Path(home or Path.home())
 
-    # 1) GNOME → none + คืนค่าเดิม
+    # ── 1) GNOME ──
     if have("gsettings"):
         if not dry_run:
             for cmd in build_gsettings_off():
                 run(cmd)
         results.append(StepResult(True, "GNOME (gsettings)", "mode=none"))
-        snap = load_snapshot(home)
-        if snap:
+        if snap.get("gnome"):
             if not dry_run:
-                for cmd in build_gsettings_restore(snap):
+                for cmd in build_gsettings_restore(snap.get("gnome") or {}):
                     run(cmd)
-            results.append(StepResult(True, "คืนค่าเดิม", f"{len(snap)} ค่า"))
+            results.append(StepResult(
+                True, "คืนค่าเดิม (GNOME)",
+                "%d ค่า" % len(snap.get("gnome") or {}),
+            ))
 
-    # 2) XFCE
+    # ── 2) XFCE — เดิมตั้ง mode=none เฉย ๆ แล้วค่า host/port ค้างอยู่ ──
     if have("xfconf-query"):
         if not dry_run:
-            for cmd in build_xfconf_off():
-                run(cmd)
-        results.append(StepResult(True, "XFCE (xfconf)", "mode=none"))
+            if snap.get("xfce"):
+                type_map = dict(XFC_KEYS)
+                for prop, val in (snap.get("xfce") or {}).items():
+                    key = prop.replace(XFC_PROXY + "/", "", 1)
+                    typ = type_map.get(key, "string")
+                    run(["xfconf-query", "-c", "xfce4-session", "-p", prop,
+                         "-n", "-t", typ, "-s", val])
+            else:
+                for cmd in build_xfconf_off():
+                    run(cmd)
+        if snap.get("xfce"):
+            results.append(StepResult(
+                True, "คืนค่าเดิม (XFCE)",
+                "%d ค่า" % len(snap.get("xfce") or {}),
+            ))
+        else:
+            results.append(StepResult(True, "XFCE (xfconf)", "mode=none"))
 
-    # 3) shell env → unset
+    # ── 3) shell env → คืน env.sh เดิม / unset ──
     if not dry_run:
-        ep = env_sh_path(home)
+        ep = env_sh_path(h)
         ep.parent.mkdir(parents=True, exist_ok=True)
-        ep.write_text(build_env_snippet(st), encoding="utf-8")
-        results.append(StepResult(True, "http_proxy / https_proxy", "unset แล้ว (เปิด shell ใหม่)"))
-
-    # 4) apt
-    if os.geteuid() == 0 and Path(APT_FILE).exists():
-        if not dry_run:
+        had_envsh = snap.get("env_sh_existed") if snap else None
+        if snap and had_envsh is False:
+            # ผู้ใช้ไม่เคยมี env.sh มาก่อน → ลบทิ้ง ไม่ทิ้งไฟล์ขยะ
             try:
-                Path(APT_FILE).unlink()
+                if ep.exists():
+                    ep.unlink()
             except OSError:
                 pass
-        results.append(StepResult(True, "apt/sudo", "ลบ " + APT_FILE))
+            results.append(StepResult(True, "http_proxy / https_proxy",
+                                      "ลบ env.sh (เดิมไม่มีไฟล์นี้)"))
+            removed = remove_rc_block(h)
+            if removed:
+                results.append(StepResult(
+                    True, "rc file",
+                    "เอาบล็อกออก: " + ", ".join(p.name for p in removed),
+                ))
+        elif snap and snap.get("env_sh_content"):
+            _write_text_safe(ep, snap["env_sh_content"], 0o600)
+            results.append(StepResult(True, "http_proxy / https_proxy",
+                                      "คืน env.sh ต้นฉบับ"))
+        else:
+            ep.write_text(build_env_snippet(st), encoding="utf-8")
+            results.append(StepResult(True, "http_proxy / https_proxy",
+                                      "unset แล้ว (เปิด shell ใหม่)"))
+
+    # ── 4) apt ──
+    if Path(APT_FILE).exists():
+        if os.geteuid() == 0:
+            if not dry_run:
+                try:
+                    Path(APT_FILE).unlink()
+                except OSError:
+                    pass
+            results.append(StepResult(True, "apt/sudo", "ลบ " + APT_FILE))
+        else:
+            results.append(StepResult(False, "apt/sudo",
+                                      "ต้อง root — ลบ " + APT_FILE + " เอง"))
 
     if not dry_run:
         save_state(st, home)
     return results
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  คืนค่าเดิมอัตโนมัติ
+#
+#   1) กดปุ่ม OFF                  → clear_state()  [มีอยู่แล้ว]
+#   2) ปิดหน้าต่างโปรแกรม           → auto_restore_on_exit()
+#   3) เครื่องรีบูท                  → systemd --user unit (ตอน boot)
+#   4) โปรแกรมถูก kill / crash      → path unit เห็น flag 'needs-restore'
+# ══════════════════════════════════════════════════════════════════════════════
+
+AUTO_RESTORE_UNIT = "arena-proxy-restore.service"
+AUTO_RESTORE_PATH_UNIT = "arena-proxy-restore.path"
+NEEDS_RESTORE_FLAG = "needs-restore"
+
+
+def systemd_user_dir(home: Path | None = None) -> Path:
+    return Path(home or Path.home()) / ".config" / "systemd" / "user"
+
+
+def restore_service_text(home: Path | None = None) -> str:
+    h = str(Path(home or Path.home()))
+    lines = [
+        "# สร้างโดย Arena Proxy — คืนค่า proxy เดิมอัตโนมัติเมื่อรีบูท",
+        "[Unit]",
+        "Description=Arena Proxy - คืนค่า proxy เดิมหลังรีบูท",
+        "After=graphical-session.target",
+        "ConditionPathExists=" + h + "/.config/arena-proxy/config.json",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "RemainAfterExit=no",
+        "ExecStart=python3 " + h + "/.config/arena-proxy/restore.py --reason boot",
+        "TimeoutStartSec=60",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def restore_path_unit_text(home: Path | None = None) -> str:
+    h = str(Path(home or Path.home()))
+    lines = [
+        "# สร้างโดย Arena Proxy — คืนค่าเมื่อโปรแกรมถูกปิดแบบไม่ทันคืนค่า",
+        "[Unit]",
+        "Description=Arena Proxy - ตรวจ flag ค้างหลังโปรแกรมตาย",
+        "",
+        "[Path]",
+        "PathExists=" + h + "/.config/arena-proxy/" + NEEDS_RESTORE_FLAG,
+        "Unit=" + AUTO_RESTORE_UNIT,
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+RESTORE_SCRIPT_TEMPLATE = '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""คืนค่า proxy เดิมอัตโนมัติ — สร้างโดย Arena Proxy (ห้ามแก้มือ)
+
+เรียกโดย:
+  • arena-proxy-restore.service  (ตอนบูต — ถ้าเปิด proxy ค้างไว้)
+  • arena-proxy-restore.path     (ตอนโปรแกรมถูก kill)
+
+ใช้: python3 restore.py --reason boot|crash|exit
+"""
+import sys
+from pathlib import Path
+
+HOME = Path("__HOME__")
+CFG = HOME / ".config" / "arena-proxy"
+
+
+def main() -> int:
+    reason = "unknown"
+    if "--reason" in sys.argv:
+        i = sys.argv.index("--reason")
+        if i + 1 < len(sys.argv):
+            reason = sys.argv[i + 1]
+
+    sys.path.insert(0, str(CFG))
+    try:
+        import arena_proxy_core as core
+    except ImportError:
+        print("ไม่พบ arena_proxy_core — ติดตั้งใหม่: bash arena-proxy.sh --install",
+              file=sys.stderr)
+        return 2
+
+    st = core.load_state(HOME)
+    flag = CFG / "needs-restore"
+    if not st.enabled and not flag.exists():
+        return 0    # ไม่มีอะไรค้าง
+
+    print("[arena-proxy] คืนค่าเดิม (เหตุผล: %s)" % reason)
+    for r in core.clear_state(home=HOME, restore=True):
+        mark = "OK  " if r.ok else "FAIL"
+        print("  [%s] %s: %s" % (mark, r.label, r.detail))
+    try:
+        flag.unlink()
+    except OSError:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def restore_script_text(home: Path | None = None) -> str:
+    h = str(Path(home or Path.home()))
+    return RESTORE_SCRIPT_TEMPLATE.replace("__HOME__", h)
+
+
+def install_auto_restore(home: Path | None = None) -> list[StepResult]:
+    """ติดตั้ง systemd user unit ให้คืนค่าเดิมตอนบูต + เมื่อโปรแกรมตาย"""
+    h = Path(home or Path.home())
+    results: list[StepResult] = []
+    udir = systemd_user_dir(h)
+    cfgdir = config_dir(h)
+
+    ok_script = _write_text_safe(cfgdir / "restore.py", restore_script_text(h), 0o755)
+    results.append(StepResult(ok_script, "สคริปต์คืนค่า",
+                              str(cfgdir / "restore.py")))
+
+    # core ต้องอยู่ข้าง ๆ restore.py ด้วย ไม่งั้น import ไม่ได้ตอนบูต
+    core_src = Path(__file__).resolve().parent / "arena_proxy_core.py"
+    if core_src.exists():
+        try:
+            import shutil as _sh
+            _sh.copyfile(core_src, cfgdir / "arena_proxy_core.py")
+            (cfgdir / "arena_proxy_core.py").chmod(0o644)
+            results.append(StepResult(True, "โมดูล core",
+                                      str(cfgdir / "arena_proxy_core.py")))
+        except OSError as e:
+            results.append(StepResult(False, "โมดูล core", str(e)[:80]))
+
+    ok_svc = _write_text_safe(udir / AUTO_RESTORE_UNIT, restore_service_text(h))
+    results.append(StepResult(ok_svc, "unit (บูต)", str(udir / AUTO_RESTORE_UNIT)))
+
+    ok_path = _write_text_safe(udir / AUTO_RESTORE_PATH_UNIT, restore_path_unit_text(h))
+    results.append(StepResult(ok_path, "unit (ตรวจ flag)",
+                              str(udir / AUTO_RESTORE_PATH_UNIT)))
+
+    if have("systemctl"):
+        r1 = run(["systemctl", "--user", "daemon-reload"])
+        results.append(StepResult(r1.returncode == 0, "daemon-reload",
+                                  (r1.stderr or "").strip()[:100]))
+        r2 = run(["systemctl", "--user", "enable", "--now", AUTO_RESTORE_PATH_UNIT])
+        results.append(StepResult(r2.returncode == 0, "เปิด path unit",
+                                  (r2.stderr or "").strip()[:100]))
+
+        user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+        if user and os.geteuid() == 0:
+            r3 = run(["loginctl", "enable-linger", user])
+            results.append(StepResult(r3.returncode == 0, "enable-linger", user))
+        elif user:
+            results.append(StepResult(
+                False, "enable-linger",
+                "ต้อง sudo ถ้าจะให้รันตอนบูต: sudo loginctl enable-linger " + user,
+            ))
+    else:
+        results.append(StepResult(False, "systemctl",
+                                  "ไม่พบ systemctl — ไม่ได้เปิด unit"))
+
+    return results
+
+
+def uninstall_auto_restore(home: Path | None = None) -> list[StepResult]:
+    h = Path(home or Path.home())
+    udir = systemd_user_dir(h)
+    results: list[StepResult] = []
+    if have("systemctl"):
+        run(["systemctl", "--user", "disable", "--now", AUTO_RESTORE_PATH_UNIT])
+        run(["systemctl", "--user", "disable", AUTO_RESTORE_UNIT])
+    for f, label in (
+        (udir / AUTO_RESTORE_UNIT, "unit (บูต)"),
+        (udir / AUTO_RESTORE_PATH_UNIT, "unit (ตรวจ flag)"),
+        (config_dir(h) / "restore.py", "สคริปต์คืนค่า"),
+        (config_dir(h) / "arena_proxy_core.py", "โมดูล core"),
+        (config_dir(h) / NEEDS_RESTORE_FLAG, "flag"),
+    ):
+        if f.exists():
+            try:
+                f.unlink()
+                results.append(StepResult(True, label, "ลบแล้ว"))
+            except OSError as e:
+                results.append(StepResult(False, label, str(e)[:80]))
+    if have("systemctl"):
+        run(["systemctl", "--user", "daemon-reload"])
+    return results
+
+
+def mark_needs_restore(home: Path | None = None) -> None:
+    """เขียน flag 'เปิด proxy อยู่' — path unit จะเห็นถ้าโปรแกรมตาย abrupt"""
+    _write_text_safe(config_dir(home) / NEEDS_RESTORE_FLAG,
+                     "enabled-at=" + _utc_now() + "\n", 0o600)
+
+
+def clear_needs_restore(home: Path | None = None) -> None:
+    try:
+        (config_dir(home) / NEEDS_RESTORE_FLAG).unlink()
+    except OSError:
+        pass
+
+
+def auto_restore_on_exit(home: Path | None = None, *,
+                         enabled: bool = True) -> list[StepResult]:
+    """เรียกเมื่อปิดหน้าต่างโปรแกรม — คืนค่าเดิมถ้ายังเปิด proxy อยู่
+
+    ค่าเริ่มต้น: คืนค่า (proxy ที่ค้างอยู่ทำให้เน็ตพังโดยไม่มีใครรู้)
+    """
+    h = Path(home or Path.home())
+    st = load_state(h)
+    clear_needs_restore(h)
+    if not enabled or not st.enabled:
+        return []
+    results = clear_state(home=h, restore=True)
+    return results
+
+
+def prune_snapshot(home: Path | None = None) -> bool:
+    """ลบ snapshot — เรียกเมื่อคืนค่าสำเร็จแล้ว (ค่าเดิมกลับมาแล้ว ไม่ต้องเก็บ)"""
+    p = snapshot_path(home)
+    if p.exists():
+        try:
+            p.unlink()
+            return True
+        except OSError:
+            return False
+    return False
 
 
 # ─────────────────────────────────────── diagnostics ──

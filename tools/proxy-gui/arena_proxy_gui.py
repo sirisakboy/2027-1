@@ -80,6 +80,12 @@ class ArenaProxyApp:
         self.log("info", f"พร้อมใช้งาน · config: {core.config_path(self.home)}")
         self._detect_desktop()
 
+        # ปิดหน้าต่าง = ต้องคืนค่าเดิมถ้าตั้งค่าไว้ (เดิมไม่ทำอะไรเลย)
+        try:
+            root.protocol("WM_DELETE_WINDOW", self.on_close)
+        except (tk.TclError, AttributeError):
+            pass
+
     # ─────────────────────────────── widgets ──
     def _build_style(self):
         try:
@@ -173,6 +179,10 @@ class ArenaProxyApp:
         self.gnome_var = tk.BooleanVar(value=self.state.apply_gnome)
         self.xfce_var = tk.BooleanVar(value=self.state.apply_xfce)
         self.apt_var = tk.BooleanVar(value=self.state.apply_apt)
+        # ค่าเริ่มต้น = คืนค่า (proxy ที่ค้างทำให้เน็ตพังโดยไม่มีใครรู้)
+        self.restore_on_exit_var = tk.BooleanVar(
+            value=bool(getattr(self.state, "restore_on_exit", True))
+        )
         opts = ttk.Frame(wrap, style="A.TFrame", padding=(0, 10, 0, 0))
         opts.pack(fill="x")
         ttk.Label(opts, text="ตั้งกับ:", style="Dim.TLabel").pack(side="left")
@@ -180,6 +190,7 @@ class ArenaProxyApp:
             ("GNOME (gsettings)", self.gnome_var, "gnome"),
             ("XFCE (xfconf)", self.xfce_var, "xfce"),
             ("apt / sudo (ต้อง root)", self.apt_var, "apt"),
+            ("คืนค่าเดิมเมื่อปิด", self.restore_on_exit_var, "restore"),
         ):
             cb = ttk.Checkbutton(opts, text=text, variable=var, style="A.TCheckbutton")
             cb.pack(side="left", padx=(10, 0))
@@ -345,6 +356,7 @@ class ArenaProxyApp:
             apply_gnome=bool(self.gnome_var.get()),
             apply_xfce=bool(self.xfce_var.get()),
             apply_apt=bool(self.apt_var.get()),
+            restore_on_exit=bool(self.restore_on_exit_var.get()),
         )
         return st
 
@@ -370,6 +382,17 @@ class ArenaProxyApp:
             except tk.TclError:
                 pass
             return
+        # ★ guard: ถ้าไม่มีอะไรฟังพอร์ตนี้ การตั้ง proxy จะทำให้ "เน็ตหายทั้งเครื่อง"
+        #   (ผู้ใช้เจอกรณีนี้จริง: ตั้ง socks5h://127.0.0.1:8080 แล้ว proxy ยังไม่เปิด)
+        listening = self._port_listening(st.host, int(st.port))
+        if listening is False:
+            self.log("warn", f"ไม่มีโปรแกรมไหนฟัง {st.host}:{st.port} อยู่เลย")
+            self.log("info", "ถ้าตั้ง proxy ตอนนี้ แอปทุกตัวที่เคารพ http_proxy จะต่อไม่ออก")
+            self.log("info", "(Firefox จะยังใช้ได้เพราะตั้ง proxy แยกของตัวเอง — นี่คือสาเหตุที่ดูเหมือน 'บางทีก็ใช้ไม่ได้')")
+            if not self._confirm_apply_without_proxy(st):
+                self.log("info", "ยกเลิกแล้ว — เปิด proxy (v2ray/xray/tor) แล้วกด Apply อีกครั้ง")
+                return
+
         self.log("head", f"Apply → {st.url()}  (GNOME={st.apply_gnome} XFCE={st.apply_xfce} apt={st.apply_apt})")
         self._set_busy(True)
 
@@ -384,6 +407,45 @@ class ArenaProxyApp:
                 self.root.after(0, lambda: (self._set_busy(False), self._refresh_status()))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def on_close(self) -> None:
+        """ผู้ใช้กดปิดหน้าต่าง — คืนค่าเดิมถ้าเปิด proxy ค้างอยู่
+
+        ทำไมต้องทำ: proxy ที่ตั้งไว้จะค้างอยู่ใน gsettings/xfconf ตลอดไป
+        ถ้าโปรแกรมถูกปิด แอปทั้งหมดจะยังชี้ไปที่ proxy ที่อาจตายแล้ว
+        (ผู้ใช้เจอเคสนี้จริง: ปิดโปรแกรมแล้วเน็ตหาย จนต้องรีบูต)
+        """
+        try:
+            want_restore = bool(self.restore_on_exit_var.get())
+        except (tk.TclError, AttributeError):
+            want_restore = True
+
+        st = core.load_state(self.home)
+        if want_restore and st.enabled:
+            self.log("head", "ปิดโปรแกรม — คืนค่า proxy เดิมของระบบ")
+            try:
+                for r in core.auto_restore_on_exit(self.home, enabled=True):
+                    self.log("ok" if r.ok else "warn", f"{r.label}: {r.detail}")
+                self.log("ok", "คืนค่าเดิมแล้ว")
+            except Exception as e:  # noqa: BLE001 — ห้ามทำให้ปิดหน้าต่างไม่ได้
+                self.log("err", f"คืนค่าไม่สำเร็จ: {e}")
+        else:
+            # ยังเปิด proxy ค้างอยู่ — เขียน flag ให้ systemd path unit คืนค่า
+            # ถ้าโปรแกรมตายแบบไม่ทันรันโค้ด (kill -9 / เครื่องดับ)
+            if st.enabled:
+                try:
+                    core.mark_needs_restore(self.home)
+                except Exception:  # noqa: BLE001
+                    pass
+        # ให้ข้อความในคิวถูกวาดลงกล่อง log ก่อนหน้าต่างปิด
+        try:
+            self._pump_log()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def on_off(self) -> None:
         self.log("head", "ปิด proxy ทุกชั้น")
@@ -500,6 +562,23 @@ class ArenaProxyApp:
             self.root.after(0, lambda: (self._set_busy(False), self._refresh_status()))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_apply_without_proxy(self, st) -> bool:
+        """ถามผู้ใช้ว่าจะตั้ง proxy ทั้งที่ไม่มีอะไรฟังหรือไม่ — คืน True = ยอมทำต่อ
+
+        ถามเฉพาะเมื่อมีจอจริง (เทสต์ใช้ stub จะตอบ True อัตโนมัติ)
+        """
+        try:
+            return bool(messagebox.askyesno(
+                "proxy ยังไม่ทำงาน",
+                f"ไม่มีโปรแกรมไหนฟัง {st.host}:{st.port} อยู่ในเครื่องนี้\n\n"
+                "ถ้าตั้ง proxy ทั้งเครื่องตอนนี้ แอปส่วนใหญ่จะต่ออินเทอร์เน็ตไม่ได้\n"
+                "(แต่ Firefox จะยังใช้ได้ เพราะมันตั้ง proxy แยก)\n\n"
+                "ต้องการตั้งต่อหรือไม่?",
+                parent=self.root,
+            ))
+        except tk.TclError:
+            return True
 
     @staticmethod
     def _port_listening(host: str, port: int) -> bool | None:

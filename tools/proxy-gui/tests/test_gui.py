@@ -139,8 +139,14 @@ def test_core():
     ok("ตั้ง use-same-proxy", any("use-same-proxy true" in f for f in flat))
     ih = [c for c in cmds if "ignore-hosts" in c][0][-1]
     ok("ignore-hosts เป็น GVariant array", ih.startswith("[") and ih.endswith("]") and "'localhost'" in ih, ih)
-    ok("ignore-hosts มี WireGuard subnet", "10.8.0.0/24" in ih, ih)
-    ok("ignore-hosts มี CGNAT (กัน loop)", "100.64.0.0/10" in ih, ih)
+    # CIDR ไม่ถูกใช้โดย no_proxy/ignore-hosts (พิสูจน์แล้วว่า proxy_bypass ไม่รองรับ)
+    # → ต้องเป็น IP ตรงของปลายทางที่ต้องข้าม
+    ok("ignore-hosts มี DNS ของอุโมงค์ (IP ตรง)", "10.8.0.1" in ih, ih)
+    ok("ignore-hosts ไม่มี CIDR (ใช้ไม่ได้จริง)",
+       not any("/" in x for x in core.DEFAULT_NO_PROXY), str(core.DEFAULT_NO_PROXY))
+    ok("ignore-hosts มีเกตเวย์มือถือ (Android hotspot)",
+       "192.168.43.1" in ih, ih)
+    ok("ignore-hosts มีเกตเวย์ iPhone hotspot", "172.20.10.1" in ih, ih)
 
     st_socks = core.ProxyState(host="127.0.0.1", port=1080, kind="socks5")
     flat_s = [" ".join(map(str, c)) for c in core.build_gsettings_set(st_socks)]
@@ -177,10 +183,22 @@ def test_core():
     eq("HTTPS_PROXY (ตัวใหญ่)", env["HTTPS_PROXY"], "http://127.0.0.1:8080")
     ok("no_proxy มี localhost", "localhost" in env["no_proxy"])
     ok("no_proxy มี 127.0.0.1 (ห้ามตัด!)", "127.0.0.1" in env["no_proxy"])
-    ok("no_proxy มี 10.8.0.0/24 (WireGuard)", "10.8.0.0/24" in env["no_proxy"])
+    ok("no_proxy มี DNS ของอุโมงค์ (IP ตรง ไม่ใช่ CIDR)", "10.8.0.1" in env["no_proxy"])
+    ok("no_proxy ไม่มี CIDR เลย (จะไม่มีผล)",
+       not any("/" in x for x in core.DEFAULT_NO_PROXY), str(core.DEFAULT_NO_PROXY))
     ok("http ไม่ตั้ง all_proxy (จะพัง curl)", "all_proxy" not in env)
     env_s = core.build_env_vars(core.ProxyState(kind="socks5", port=1080))
     eq("socks5 ตั้ง all_proxy", env_s["all_proxy"], "socks5h://127.0.0.1:1080")
+    # ★ บั๊กจริง: curl/wget/apt ไม่รู้จัก socks5h:// ใน http_proxy
+    ok("socks5 ไม่ตั้ง http_proxy เป็น socks5h (curl/apt จะพัง)",
+       env_s.get("http_proxy", "") == "", str(env_s.get("http_proxy")))
+    ok("socks5 ไม่ตั้ง HTTP_PROXY เป็น socks5h",
+       env_s.get("HTTP_PROXY", "") == "", str(env_s.get("HTTP_PROXY")))
+    # env.sh ต้องไม่เขียน http_proxy=socks5h ด้วย
+    snippet = core.build_env_snippet(core.ProxyState(kind="socks5", port=1080, enabled=True))
+    ok("env.sh ไม่มี export http_proxy='socks5h://...'",
+       "export http_proxy='socks5h" not in snippet, snippet[:200])
+    ok("env.sh ยังมี all_proxy สำหรับ socks5", "all_proxy='socks5h://" in snippet)
 
     on = core.build_env_snippet(core.ProxyState(host="127.0.0.1", port=8080, enabled=True))
     ok("env.sh ตอนเปิดมี export http_proxy", "export http_proxy=" in on)
@@ -241,7 +259,7 @@ def test_core():
     eq("แปลงเป็น state: ชนิด", st.kind, "http")
     ok("คง no_proxy เดิมของ Firefox", "localhost" in st.no_proxy)
     ok("เติม 127.0.0.1 ให้แม้ Firefox ไม่มี", "127.0.0.1" in st.no_proxy)
-    ok("เติม subnet WireGuard ให้", "10.8.0.0/24" in st.no_proxy)
+    ok("เติมปลายทางอุโมงค์ให้ (IP ตรง)", "10.8.0.1" in st.no_proxy)
     ok("ไม่เตือนเมื่ออ่านได้ปกติ", warns == [], str(warns))
 
     # SOCKS ใน Firefox
@@ -376,7 +394,14 @@ def test_core():
         ok("clear ไม่มีขั้น fail", all(r.ok for r in res))
         off = [c for c in sysc.calls if c[:2] == ["gsettings", "set"] and "mode" in c and "none" in c]
         ok("clear สั่ง mode=none", len(off) >= 1, str(sysc.calls[:3]))
-        ok("clear เขียน env.sh เป็น unset", "unset http_proxy" in core.env_sh_path(home).read_text())
+        # ถ้าเดิมไม่มี env.sh → ลบทิ้ง (ไม่ทิ้งไฟล์ขยะ) · ถ้าเคยมี → คืนค่าต้นฉบับ
+        _ep = core.env_sh_path(home)
+        _snap = core.load_snapshot(home)
+        if _snap.get("env_sh_existed") is False:
+            ok("clear ลบ env.sh เมื่อเดิมไม่มีไฟล์นี้", not _ep.exists())
+        else:
+            ok("clear เขียน env.sh เป็น unset",
+               _ep.exists() and "unset http_proxy" in _ep.read_text())
         ok("state เป็น disabled", not core.load_state(home).enabled)
 
         # apply ที่มีค่าผิด → ไม่รันคำสั่งเลย
@@ -772,6 +797,174 @@ def test_font_fallback() -> None:
     ok("measure() คืนความกว้าง > 0", w > 0, str(w))
 
 
+
+def test_snapshot() -> None:
+    """สำรองค่าเดิมของระบบ + คืนค่าอัตโนมัติ (ปิดโปรแกรม / OFF / รีบูต)"""
+    group("22. สำรองค่าเดิมของระบบ (snapshot)")
+
+    # ── โครงสร้าง snapshot ──
+    ok("มี take_snapshot()", hasattr(core, "take_snapshot"))
+    ok("มี read_xfconf_snapshot() (เดิมเก็บแค่ GNOME)",
+       hasattr(core, "read_xfconf_snapshot"))
+    ok("มี read_env_snapshot()", hasattr(core, "read_env_snapshot"))
+    ok("มี build_snapshot_restore()", hasattr(core, "build_snapshot_restore"))
+    ok("snapshot มี version", core.SNAP_VERSION >= 2, str(core.SNAP_VERSION))
+
+    home = Path(tempfile.mkdtemp(prefix="arena-snap-"))
+    (home / ".config" / "arena-proxy").mkdir(parents=True)
+
+    # จำลองระบบที่มีค่าเดิมอยู่
+    fake = {"mode": "'none'", "ignore-hosts": "['localhost']",
+            "use-same-proxy": "false", "host": "''", "port": "0"}
+
+    def fake_run(cmd, **kw):
+        class R:
+            returncode = 0
+            stderr = ""
+            stdout = fake.get(str(cmd[-1]), "")
+        return R()
+
+    real_run, real_have = core.run, core.have
+    core.run = fake_run
+    core.have = lambda t: t in ("gsettings", "xfconf-query")
+    try:
+        snap = core.take_snapshot(home)
+        ok("snapshot เก็บ GNOME", len(snap.get("gnome") or {}) > 0)
+        ok("snapshot เก็บ XFCE ด้วย", "xfce" in snap)
+        ok("snapshot เก็บ env ด้วย", "env" in snap)
+        ok("snapshot รู้ว่า env.sh เดิมมีไหม", "env_sh_existed" in snap)
+        ok("snapshot รู้ว่า apt proxy เดิมมีไหม", "apt_conf_existed" in snap)
+        ok("snapshot มี timestamp", bool(snap.get("_created")))
+
+        # save / load round-trip
+        core.save_snapshot(snap, home)
+        back = core.load_snapshot(home)
+        eq("save → load ได้ค่าเดิม", len(back.get("gnome") or {}), len(snap["gnome"]))
+
+        # build_snapshot_restore ต้องคืนคำสั่งครบทั้ง GNOME และ XFCE
+        snap2 = dict(back)
+        snap2["xfce"] = {"/system/proxy/mode": "manual",
+                         "/system/proxy/http/host": "10.0.0.5"}
+        cmds = core.build_snapshot_restore(snap2)
+        flat = [" ".join(map(str, c)) for c in cmds]
+        ok("คืนค่า GNOME ได้", any("gsettings set" in f for f in flat), str(flat[:2]))
+        ok("คืนค่า XFCE ได้ (เดิมไม่มี)", any("xfconf-query" in f for f in flat),
+           str([f for f in flat if "xfconf" in f][:2]))
+        ok("คืนค่า XFCE ใช้ -t ที่ถูกชนิด",
+           any("-t string -s manual" in f for f in flat),
+           str([f for f in flat if "xfconf" in f][:2]))
+
+        # snapshot รุ่น 1 (แบน) ต้องอ่านได้ ไม่ทำให้ผู้ใช้เดิมเสียค่า
+        p = core.snapshot_path(home)
+        p.write_text(json.dumps({"org.gnome.system.proxy mode": "'none'"}),
+                     encoding="utf-8")
+        v1 = core.load_snapshot(home)
+        ok("อ่าน snapshot รุ่น 1 ได้ (backward compat)",
+           v1.get("_version") == 1 and v1.get("gnome"), str(v1)[:100])
+
+        # ── prune ──
+        core.save_snapshot(snap, home)
+        ok("prune_snapshot ลบได้", core.prune_snapshot(home) is True)
+        eq("prune แล้วอ่านได้ {}", core.load_snapshot(home), {})
+
+        # ── apply ต้องไม่ทับ snapshot ที่มีอยู่ ──
+        core.save_snapshot({"_version": 2, "_created": "OLD", "gnome": {"a b": "'c'"}}, home)
+        before = core.load_snapshot(home)
+        res = core.apply_state(core.ProxyState(host="127.0.0.1", port=8080), home)
+        after = core.load_snapshot(home)
+        eq("apply ไม่ทับ snapshot เดิม", after.get("_created"), before.get("_created"))
+        ok("apply รายงานว่าสำรองแล้ว/มีอยู่",
+           any("สำรอง" in r.label for r in res), str([r.label for r in res]))
+
+        # ── auto restore on exit ──
+        ok("มี auto_restore_on_exit()", hasattr(core, "auto_restore_on_exit"))
+        ok("มี mark_needs_restore()", hasattr(core, "mark_needs_restore"))
+        ok("มี install_auto_restore()", hasattr(core, "install_auto_restore"))
+        ok("มี uninstall_auto_restore()", hasattr(core, "uninstall_auto_restore"))
+
+        core.mark_needs_restore(home)
+        ok("mark_needs_restore เขียน flag",
+           (home / ".config" / "arena-proxy" / "needs-restore").exists())
+        core.clear_needs_restore(home)
+        ok("clear_needs_restore ลบ flag",
+           not (home / ".config" / "arena-proxy" / "needs-restore").exists())
+
+        # ปิดโปรแกรมตอนเปิด proxy → ต้องคืนค่า
+        core.save_state(core.ProxyState(host="127.0.0.1", port=8080, enabled=True), home)
+        res = core.auto_restore_on_exit(home, enabled=True)
+        ok("ปิดโปรแกรม → คืนค่าเดิมอัตโนมัติ", len(res) > 0, str(len(res)))
+        ok("ปิดโปรแกรมแล้วสถานะเป็นปิด",
+           core.load_state(home).enabled is False)
+
+        # ถ้าผู้ใช้ปิดตัวเลือก → ไม่ต้องคืนค่า
+        core.save_state(core.ProxyState(host="127.0.0.1", port=8080, enabled=True), home)
+        res2 = core.auto_restore_on_exit(home, enabled=False)
+        eq("ปิดตัวเลือก 'คืนค่าเมื่อปิด' → ไม่คืนค่า", res2, [])
+        ok("สถานะยังเปิดอยู่ตามที่ผู้ใช้ต้องการ",
+           core.load_state(home).enabled is True)
+
+        # ── systemd unit text ──
+        svc = core.restore_service_text(home)
+        ok("unit บูตมี ExecStart restore.py", "restore.py --reason boot" in svc, svc[:80])
+        ok("unit บูตผูกกับ graphical-session", "graphical-session.target" in svc)
+        path_u = core.restore_path_unit_text(home)
+        ok("path unit ชี้ needs-restore", "needs-restore" in path_u, path_u[:80])
+        ok("path unit ผูกกับ service", "arena-proxy-restore.service" in path_u)
+
+        script = core.restore_script_text(home)
+        ok("สคริปต์คืนค่าอ้าง home ที่ถูก", str(home) in script, script[:60])
+        ok("สคริปต์คืนค่าเรียก clear_state", "clear_state" in script)
+
+        # install (ไม่มี systemctl ในเทสต์ → ยังต้องเขียนไฟล์ได้)
+        old_have2 = core.have
+        core.have = lambda t: False
+        try:
+            res3 = core.install_auto_restore(home)
+            files = [r.label for r in res3 if r.ok]
+            ok("ติดตั้ง unit ได้แม้ไม่มี systemctl", len(files) >= 3, str(files))
+            ok("เขียน restore.py", (home / ".config" / "arena-proxy" / "restore.py").exists())
+            ok("เขียน core ไว้ข้าง ๆ ด้วย",
+               (home / ".config" / "arena-proxy" / "arena_proxy_core.py").exists())
+            ok("เขียน service unit",
+               (home / ".config" / "systemd" / "user" / core.AUTO_RESTORE_UNIT).exists())
+            ok("เขียน path unit",
+               (home / ".config" / "systemd" / "user"
+                / core.AUTO_RESTORE_PATH_UNIT).exists())
+            res4 = core.uninstall_auto_restore(home)
+            ok("ถอน unit ได้",
+               not (home / ".config" / "systemd" / "user" / core.AUTO_RESTORE_UNIT).exists(),
+               str([r.label for r in res4]))
+        finally:
+            core.have = old_have2
+    finally:
+        core.run, core.have = real_run, real_have
+
+
+def test_gui_close() -> None:
+    """ปุ่มปิดหน้าต่าง + checkbox คืนค่าเมื่อปิด"""
+    group("23. GUI — คืนค่าเมื่อปิดโปรแกรม")
+    root = tk.Tk()
+    home = Path(tempfile.mkdtemp(prefix="arena-close-"))
+    app = gui.ArenaProxyApp(root, home=home)
+    ok("มี checkbox 'คืนค่าเดิมเมื่อปิด'", hasattr(app, "restore_on_exit_var"))
+    ok("ค่าเริ่มต้น = เปิด (คืนค่า)", bool(app.restore_on_exit_var.get()) is True)
+    ok("มี on_close()", hasattr(app, "on_close"))
+
+    # ปิดตอนไม่ได้เปิด proxy → ต้องไม่ crash และไม่เรียกคืนค่า
+    app.on_close()
+    ok("ปิดตอนไม่เปิด proxy ไม่ crash", True)
+
+    # ปิดตอนเปิด proxy → ต้องคืนค่า
+    core.save_state(core.ProxyState(host="127.0.0.1", port=8080, enabled=True), home)
+    root2 = tk.Tk()
+    app2 = gui.ArenaProxyApp(root2, home=home)
+    app2.on_close()
+    ok("ปิดตอนเปิด proxy → สถานะกลับเป็นปิด",
+       core.load_state(home).enabled is False)
+    ok("บันทึก log ว่าคืนค่าแล้ว",
+       "คืนค่า" in app2.log_txt.content, app2.log_txt.content[-200:])
+
+
 def _no_display_run() -> int:
     old = {k: os.environ.pop(k, None) for k in ("DISPLAY", "WAYLAND_DISPLAY")}
     try:
@@ -828,6 +1021,8 @@ def main() -> int:
         test_gui()
         stress_escape()
         test_font_fallback()
+        test_snapshot()
+        test_gui_close()
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         print("\n\033[31mเทสต์หยุดกลางทาง (exception)\033[0m")

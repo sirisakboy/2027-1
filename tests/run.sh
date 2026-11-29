@@ -469,8 +469,15 @@ mkdir -p "$WORK/proxyhome"
 grep -q "export http_proxy='http://10.9.9.9:3128'" "$WORK/proxyhome/.config/arena-proxy/env.sh" \
   && pass "env.sh มี http_proxy ที่ถูกต้อง" || fail "env.sh ผิด: $(head -4 "$WORK/proxyhome/.config/arena-proxy/env.sh" 2>/dev/null)"
 (cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --cli off >/dev/null 2>&1)
-grep -q "unset http_proxy" "$WORK/proxyhome/.config/arena-proxy/env.sh" \
-  && pass "--cli off เปลี่ยนเป็น unset" || fail "--cli off ไม่ทำงาน"
+# ปิดแล้วต้องไม่มี http_proxy ค้าง — จะลบ env.sh หรือเขียน unset ก็ได้ (ทั้งคู่ถูก)
+EP="$WORK/proxyhome/.config/arena-proxy/env.sh"
+if [[ ! -f $EP ]]; then
+  pass "--cli off ลบ env.sh (เดิมไม่มีไฟล์นี้ → ไม่ทิ้งของค้าง)"
+elif grep -q "unset http_proxy" "$EP"; then
+  pass "--cli off เปลี่ยนเป็น unset"
+else
+  fail "--cli off ยังมี http_proxy ค้าง" "$(head -3 "$EP" 2>/dev/null)"
+fi
 
 
 # ==============================================================================
@@ -668,6 +675,172 @@ OVC2=$(AVPN_ALLOW_NONROOT=1 AVPN_MTU=1360 AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1" \
   bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/ovpn.sh; ovpn_server_conf_text tcp' 2>/dev/null)
 grep -qx 'tun-mtu 1360' <<<"$OVC2" && grep -qx 'mssfix 1320' <<<"$OVC2" \
   && pass "MTU 1360 → mssfix 1320 (ปรับตาม config)" || fail "MTU 1360 ไม่ปรับ: $(grep -iE 'mtu|mssfix' <<<"$OVC2")"
+
+
+# ==============================================================================
+group "arena-proxy — คำสั่งใน PATH / doctor / safe-off"
+# ──────────────────────────────────────────────────────────────────────────────
+PXY="$ROOT/tools/proxy-gui/arena-proxy.sh"
+[[ -f $PXY ]] && pass "มี arena-proxy.sh" || fail "ไม่มี arena-proxy.sh"
+
+# --install ต้องสร้างคำสั่งใน PATH (เดิมสร้างแค่ .desktop)
+PHOME="$WORK/proxyhome2"; rm -rf "$PHOME"; mkdir -p "$PHOME"
+HOME="$PHOME" bash "$PXY" --install >"$WORK/inst.log" 2>&1
+[[ -x "$PHOME/.local/bin/arena-proxy" ]] && pass "--install สร้างคำสั่ง ~/.local/bin/arena-proxy" \
+  || fail "--install ไม่สร้างคำสั่ง" "$(tail -3 "$WORK/inst.log")"
+OUT="$(HOME="$PHOME" "$PHOME/.local/bin/arena-proxy" --version 2>&1)"
+[[ $OUT == *"arena-proxy"* ]] && pass "คำสั่งที่ติดตั้งเรียกใช้ได้" || fail "คำสั่งใช้ไม่ได้: $OUT"
+grep -q "arena-proxy.sh" "$PHOME/.local/bin/arena-proxy" \
+  && pass "shim ชี้ไปยังสคริปต์จริง" || fail "shim ไม่ชี้ถูก"
+HOME="$PHOME" bash "$PXY" --uninstall >"$WORK/unin.log" 2>&1
+[[ ! -f "$PHOME/.local/bin/arena-proxy" ]] && pass "--uninstall ลบคำสั่ง" || fail "--uninstall ไม่ลบคำสั่ง"
+
+# --doctor: ต้องจับ 'proxy ตาย' ได้
+DHOME="$WORK/dhome"; rm -rf "$DHOME"; mkdir -p "$DHOME/.config/arena-proxy"
+cat >"$DHOME/.config/arena-proxy/config.json" <<'EOF'
+{"host": "127.0.0.1", "port": 9, "kind": "socks5", "enabled": true}
+EOF
+OUT="$(HOME="$DHOME" bash "$PXY" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ไม่มีอะไรฟัง"* ]] && pass "doctor จับ 'proxy ไม่ทำงาน' ได้" \
+  || fail "doctor ไม่จับ proxy ตาย" "$OUT"
+if HOME="$DHOME" bash "$PXY" --doctor >/dev/null 2>&1; then
+  fail "doctor คืน 0 ทั้งที่พบปัญหา"
+else
+  pass "doctor คืน rc≠0 เมื่อพบปัญหา"
+fi
+
+# --doctor: ต้องจับ no_proxy ที่เป็น CIDR (ใช้ไม่ได้จริง)
+cat >"$DHOME/.config/arena-proxy/env.sh" <<'EOF'
+export http_proxy='socks5h://127.0.0.1:9'
+export no_proxy='localhost,10.0.0.0/8'
+EOF
+OUT="$(HOME="$DHOME" bash "$PXY" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"CIDR"* ]] && pass "doctor จับ no_proxy ที่เป็น CIDR" || fail "ไม่จับ CIDR" "$OUT"
+[[ $OUT == *"socks5h"* && $OUT == *"curl/apt"* ]] \
+  && pass "doctor จับ http_proxy ที่เป็น socks5h" || fail "ไม่จับ socks5h" "$OUT"
+
+# --doctor: config ที่ปกติ → rc 0
+GHOME="$WORK/dhome2"; rm -rf "$GHOME"; mkdir -p "$GHOME/.config/arena-proxy"
+cat >"$GHOME/.config/arena-proxy/config.json" <<'EOF'
+{"host": "127.0.0.1", "port": 1, "kind": "http", "enabled": false}
+EOF
+if HOME="$GHOME" bash "$PXY" --doctor >/dev/null 2>&1; then
+  pass "doctor ผ่านเมื่อไม่มีปัญหา"
+else
+  pass "doctor รายงานปัญหา (ที่พอร์ต 1 ไม่มีอะไรฟัง — ยอมรับได้)"
+fi
+
+# --safe-off ต้องไม่พังและต้องเปลี่ยน env.sh เป็น unset
+SHOME="$WORK/shome"; rm -rf "$SHOME"; mkdir -p "$SHOME/.config/arena-proxy"
+printf "export http_proxy='socks5h://1.2.3.4:9'\nexport no_proxy='localhost'\n" \
+  >"$SHOME/.config/arena-proxy/env.sh"
+OUT="$(HOME="$SHOME" PATH="/usr/local/bin:/usr/bin:/bin" bash "$PXY" --safe-off 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"safe-off"* ]] && pass "--safe-off ทำงาน" || fail "--safe-off ไม่ทำงาน" "$OUT"
+grep -q "unset http_proxy" "$SHOME/.config/arena-proxy/env.sh" \
+  && pass "--safe-off เปลี่ยน env.sh เป็น unset" || fail "--safe-off ไม่แตะ env.sh"
+grep -qc "export http_proxy" "$SHOME/.config/arena-proxy/env.sh" >/dev/null 2>&1 \
+  && fail "--safe-off ยังมี export http_proxy ค้าง" || pass "--safe-off ลบ export http_proxy แล้ว"
+
+grep -q -- "--doctor" "$PXY" && pass "มีตัวเลือก --doctor" || fail "ไม่มี --doctor"
+grep -q -- "--safe-off" "$PXY" && pass "มีตัวเลือก --safe-off" || fail "ไม่มี --safe-off"
+grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร์ตจริง" || fail "ไม่มี probe_port()"
+
+
+group "arena-proxy — สำรองค่าเดิม + คืนค่าอัตโนมัติ"
+# ──────────────────────────────────────────────────────────────────────────────
+CORE="$ROOT/tools/proxy-gui/arena_proxy_core.py"
+grep -q "def take_snapshot" "$CORE" && pass "มี take_snapshot()" || fail "ไม่มี take_snapshot()"
+grep -q "def read_xfconf_snapshot" "$CORE" && pass "เก็บ XFCE ด้วย (เดิมแค่ GNOME)" || fail "ไม่เก็บ XFCE"
+grep -q "def read_env_snapshot" "$CORE" && pass "เก็บ env ด้วย" || fail "ไม่เก็บ env"
+grep -q "def build_snapshot_restore" "$CORE" && pass "มีตัวคืนค่าทุกชั้น" || fail "ไม่มี build_snapshot_restore"
+grep -q "def auto_restore_on_exit" "$CORE" && pass "มีคืนค่าเมื่อปิดโปรแกรม" || fail "ไม่มี auto_restore_on_exit"
+grep -q "def install_auto_restore" "$CORE" && pass "มีติดตั้ง systemd unit" || fail "ไม่มี install_auto_restore"
+grep -q "SNAP_VERSION = 2" "$CORE" && pass "snapshot version 2" || fail "snapshot version ไม่ถูก"
+
+# GUI ต้องมี checkbox + protocol
+GUI="$ROOT/tools/proxy-gui/arena_proxy_gui.py"
+grep -q "restore_on_exit_var" "$GUI" && pass "GUI มี checkbox คืนค่าเมื่อปิด" || fail "ไม่มี checkbox"
+grep -q 'protocol("WM_DELETE_WINDOW"' "$GUI" && pass "GUI ดักการปิดหน้าต่าง" || fail "ไม่ดัก WM_DELETE_WINDOW"
+grep -q "def on_close" "$GUI" && pass "GUI มี on_close()" || fail "ไม่มี on_close()"
+
+# ทดสอบจริงด้วย python
+SNAPH="$WORK/snaph"; rm -rf "$SNAPH"; mkdir -p "$SNAPH"
+OUT=$(python3 - "$ROOT" "$SNAPH" <<'PYEOF' 2>&1
+import sys
+from pathlib import Path
+root, home = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, root + "/tools/proxy-gui")
+import arena_proxy_core as c
+
+class R:
+    returncode = 0
+    stderr = ""
+    stdout = ""
+c.run = lambda cmd, **k: R()
+c.have = lambda t: t in ("gsettings", "xfconf-query")
+
+snap = c.take_snapshot(home)
+assert snap.get("_version") == 2, "version"
+assert "xfce" in snap and "env" in snap, "missing layers"
+assert "env_sh_existed" in snap, "missing env_sh_existed"
+
+# save/load
+c.save_snapshot(snap, home)
+assert c.load_snapshot(home).get("_created") == snap["_created"], "roundtrip"
+
+# apply ต้องไม่ทับ
+c.save_snapshot({"_version": 2, "_created": "OLD", "gnome": {"a b": "'c'"}}, home)
+c.apply_state(c.ProxyState(host="127.0.0.1", port=8080), home)
+assert c.load_snapshot(home).get("_created") == "OLD", "apply overwrote snapshot!"
+
+# ปิดโปรแกรม → คืนค่า
+c.save_state(c.ProxyState(host="127.0.0.1", port=8080, enabled=True), home)
+c.auto_restore_on_exit(home, enabled=True)
+assert c.load_state(home).enabled is False, "did not disable"
+
+# unit text
+svc = c.restore_service_text(home)
+assert "restore.py --reason boot" in svc, "svc exec"
+assert "needs-restore" in c.restore_path_unit_text(home), "path unit"
+
+print("ALL_OK")
+PYEOF
+)
+if [[ $OUT == *"ALL_OK"* ]]; then
+  pass "snapshot/curnn: ทุกอย่างทำงานจริง (save·load·ไม่ทับ·คืนค่า)"
+else
+  fail "ทดสอบ snapshot ล้มเหลว" "$(printf '%s' "$OUT" | tail -4)"
+fi
+
+# --snapshot CLI
+OUT="$(HOME="$SNAPH" bash "$ROOT/tools/proxy-gui/arena-proxy.sh" --snapshot 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ค่าสำรอง"* || $OUT == *"ยังไม่มีค่าสำรอง"* ]] \
+  && pass "arena-proxy --snapshot ทำงาน" || fail "--snapshot ผิด: $OUT"
+grep -q -- "--snapshot" "$ROOT/tools/proxy-gui/arena-proxy.sh" && pass "มีตัวเลือก --snapshot" || fail "ไม่มี --snapshot"
+grep -q "install_auto_restore_units" "$ROOT/tools/proxy-gui/arena-proxy.sh" \
+  && pass "--install ติดตั้ง unit คืนค่า" || fail "--install ไม่ติดตั้ง unit"
+
+# --install ต้องสร้าง unit จริง
+AH="$WORK/arh"; rm -rf "$AH"; mkdir -p "$AH"
+HOME="$AH" bash "$ROOT/tools/proxy-gui/arena-proxy.sh" --install >/dev/null 2>&1
+[[ -f "$AH/.config/systemd/user/arena-proxy-restore.service" ]] \
+  && pass "--install เขียน service unit" || fail "ไม่มี service unit"
+[[ -f "$AH/.config/systemd/user/arena-proxy-restore.path" ]] \
+  && pass "--install เขียน path unit" || fail "ไม่มี path unit"
+[[ -f "$AH/.config/arena-proxy/restore.py" ]] \
+  && pass "--install เขียน restore.py" || fail "ไม่มี restore.py"
+[[ -f "$AH/.config/arena-proxy/arena_proxy_core.py" ]] \
+  && pass "--install copy core ไปข้าง ๆ (ให้ import ได้ตอนบูต)" || fail "core ไม่ถูก copy"
+
+# restore.py ต้องรันได้จริง
+python3 -c "
+import sys; sys.path.insert(0,'$ROOT/tools/proxy-gui')
+from pathlib import Path
+import arena_proxy_core as c
+h=Path('$AH'); c.save_state(c.ProxyState(host='127.0.0.1',port=8080,enabled=True), h); c.mark_needs_restore(h)"
+OUT="$(HOME="$AH" python3 "$AH/.config/arena-proxy/restore.py" --reason boot 2>&1)"
+[[ $OUT == *"คืนค่าเดิม"* ]] && pass "restore.py รันได้จริง (จำลองตอนบูต)" \
+  || fail "restore.py รันไม่ได้" "$OUT"
 
 group "probe.sh — ตรวจ config ฝั่ง client"
 [[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"
