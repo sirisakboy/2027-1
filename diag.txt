@@ -1,0 +1,31 @@
+## GCP segment
+▸ GCP free tier — เอกสาร + ตัวตรวจ
+  ✔ มี tools/gcp-free-check.sh (รันได้)
+  ✔ มี docs/11-gcp-freetier.md
+  ✔ เอกสารเตือน: us-central1
+  ✔ เอกสารเตือน: e2-micro
+  ✔ เอกสารเตือน: Standard persistent disk
+  ✔ เอกสารเตือน: External IPv4
+  ✔ เอกสารเตือน: $0.005
+  ✔ เอกสารเตือน: budget
+  ✔ เตือนว่า Singapore ไม่อยู่ในฟรี
+  ✔ นอก GCP → บอกให้ชัด
+  ✔ ตรวจ region ถูก
+  ✔ ตรวจ machine type ถูก
+  ✖ สรุปผิด
+  ✔ จับ region สิงคโปร์ได้
+  ✔ บอกว่าโดนเก็บเงิน
+  ✔ สรุปจำนวนจุดที่ผิด
+  ✔ จับ e2-small ได้
+  ✔ เตือนค่า external IP
+  ✔ ไม่มี ext IP → บอกว่าฟรี
+
+▸ doctor — ต้องไม่เตือนหลอก + --fix ต้องซ่อมได้
+## failures
+266:  ✖ สรุปผิด
+## tail
+  ✔ ชุดเทสต์ GUI ผ่านทั้งหมด (283 checks)
+
+─────────────────────────────
+  ผ่าน 262   ไม่ผ่าน 1   ข้าม 0
+
