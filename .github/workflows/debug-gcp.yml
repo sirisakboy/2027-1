@@ -5,10 +5,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash tests/run.sh 2>&1 | tail -40
-      - name: upload
+      - run: |
+          set +e
+          bash tests/run.sh > /tmp/r.log 2>&1
+          echo "rc=$?"
+          cp gcp-debug.txt /tmp/ 2>/dev/null
+          grep -n "✖" /tmp/r.log | head -5
+          sed -n '/GCP free tier/,/doctor —/p' /tmp/r.log | head -30
+      - name: up
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gcp-debug
-          path: gcp-debug.txt
+          path: |
+            gcp-debug.txt
+            /tmp/r.log
