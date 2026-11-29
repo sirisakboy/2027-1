@@ -28,18 +28,36 @@ from typing import Iterable, Sequence
 APP = "arena-proxy"
 VERSION = "1.0.0"
 
-# ค่า no_proxy ที่ปลอดภัยและจำเป็นเสมอ (ห้ามตัด localhost ออก ไม่งั้น portal/VPN พัง)
+# ค่า no_proxy ที่ปลอดภัยและจำเป็น
+#
+# ⚠️ สำคัญ: no_proxy **ไม่รองรับ CIDR** ตามสเปก (RFC 7230 / getproxies ของ Python)
+#    ค่าเดิม "10.0.0.0/8, 192.168.0.0/16" จึงไม่มีผลเลย —
+#    พิสูจน์แล้ว: proxy_bypass("192.168.43.1") คืน False ทั้งที่ควรข้าม
+#    ผลจริง: ตอนแชร์เน็ตจากมือถือ แอปจะยิงเกตเวย์ (192.168.43.1) ผ่าน proxy
+#    ซึ่งไม่มีอะไรฟัง → timeout เงียบ ๆ → "บางทีก็ใช้ไม่ได้"
+#
+#    จึงต้องใส่ "IP จริง" ของเกตเวย์/ปลายทางที่ต้องข้าม
 DEFAULT_NO_PROXY = [
     "localhost",
     "127.0.0.1",
     "::1",
     "*.local",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "100.64.0.0/10",   # CGNAT — กัน proxy loop กับเน็ตบ้าน
-    "10.8.0.0/24",     # WireGuard ของ Arena VPN
-    "10.9.0.0/24",     # OpenVPN ของ Arena VPN
+    # เกตเวย์ที่พบบ่อยเมื่อแชร์เน็ตจากมือถือ (ต้องข้าม ไม่งั้นเข้า admin ไม่ได้)
+    "192.168.43.1",    # Android hotspot
+    "192.168.42.129",  # Android USB tethering (บางรุ่น)
+    "172.20.10.1",     # iPhone hotspot
+    "10.0.0.1",        # เกตเวย์บ้าน/ออฟฟิศที่พบบ่อย
+    "192.168.1.1",
+    "192.168.0.1",
+    # ปลายทางของ Arena VPN (IP ตรง ไม่ใช่ CIDR)
+    "10.8.0.1",
+    "10.9.0.1",
+    "10.9.1.1",
+]
+
+# ค่า CIDR ที่ "ควร" ข้ามแต่ no_proxy ทำไม่ได้ — ใช้แค่แสดงคำเตือนใน GUI
+CIDR_NOTES = [
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 ]
 
 RC_MARK_BEGIN = "# >>> arena-proxy >>>"
@@ -241,9 +259,26 @@ def build_xfconf_off() -> list[list[str]]:
 
 # ──────────────────────────────────────────── environment / shell ──
 def build_env_vars(state: ProxyState) -> dict[str, str]:
-    """ตัวแปรที่ต้อง export — ทั้งตัวพิมพ์เล็กและใหญ่ (บางโปรแกรมอ่านตัวเล็กเท่านั้น)"""
+    """ตัวแปรที่ต้อง export — ทั้งตัวพิมพ์เล็กและใหญ่ (บางโปรแกรมอ่านตัวเล็กเท่านั้น)
+
+    ⚠️ http_proxy / https_proxy **ต้องเป็น http:// scheme เท่านั้น**
+       curl, wget, apt, git ไม่รู้จัก "socks5h://" ใน http_proxy
+       (เดิมเขียน socks5h:// ลงไป → apt/curl พังทันที)
+       SOCKS5 ให้ใส่ใน all_proxy ซึ่งเครื่องมือสมัยใหม่รองรับ
+    """
     url = state.url()
     no_proxy = ",".join(state.no_proxy)
+
+    if state.kind == "socks5":
+        # SOCKS5: http_proxy ชี้ HTTP proxy เดียวกันถ้ามี ไม่งั้นปล่อยว่าง
+        # all_proxy คือช่องทางที่ถูกต้องสำหรับ SOCKS
+        env = {
+            "all_proxy": url, "ALL_PROXY": url,
+            "no_proxy": no_proxy, "NO_PROXY": no_proxy,
+        }
+        # ไม่ตั้ง http_proxy/https_proxy เป็น socks5h:// — ปล่อยให้ผู้ใช้ตั้งเองถ้าต้องการ
+        return env
+
     env = {
         "http_proxy": url,
         "https_proxy": url,
@@ -252,11 +287,6 @@ def build_env_vars(state: ProxyState) -> dict[str, str]:
         "no_proxy": no_proxy,
         "NO_PROXY": no_proxy,
     }
-    if state.kind == "socks5":
-        env.update({
-            "all_proxy": url, "ALL_PROXY": url,
-            "ftp_proxy": url, "FTP_PROXY": url,
-        })
     return env
 
 

@@ -14,6 +14,8 @@
 #    bash arena-proxy.sh --install      # ติดตั้งลงเมนู + ไอคอน (ไม่ต้อง root)
 #    bash arena-proxy.sh --install --system  # ติดตั้งทั้งเครื่อง (ต้อง root)
 #    bash arena-proxy.sh --check        # ตรวจความพร้อมของระบบ (ไม่แก้อะไร)
+#    bash arena-proxy.sh --doctor       # ตรวจเชิงลึก: proxy ยังอยู่ไหม / no_proxy / ฟอนต์ / locale
+#    bash arena-proxy.sh --safe-off     # ปลด proxy ทุกชั้น (ใช้เมื่อเน็ตพังจนเปิด GUI ไม่ได้)
 #    bash arena-proxy.sh --cli on 127.0.0.1 8080   # ใช้ผ่าน command line
 #    bash arena-proxy.sh --uninstall
 # ==============================================================================
@@ -164,10 +166,52 @@ EOF
   <circle cx="32" cy="32" r="9" fill="none" stroke="#3ddc97" stroke-width="3"/>
 </svg>
 SVG
+  # ── คำสั่งใน PATH: ทำให้เรียก `arena-proxy` ได้จากทุกที่ ──
+  install_cli_link "$@"
   info "เปิดจากเมนู: Arena Proxy"
 }
 
+# ติดตั้งคำสั่ง `arena-proxy` ลง PATH (~/.local/bin หรือ /usr/local/bin)
+install_cli_link() {
+  local bin_dir shim
+  if [[ ${1:-} == --system ]]; then
+    bin_dir="/usr/local/bin"
+  else
+    bin_dir="${HOME}/.local/bin"
+  fi
+  if ! mkdir -p "$bin_dir" 2>/dev/null; then
+    warn "สร้าง $bin_dir ไม่ได้ — ข้ามการติดตั้งคำสั่ง (เปิด GUI จากเมนูได้)"
+    return 0
+  fi
+  shim="$bin_dir/arena-proxy"
+  cat >"$shim" <<EOF
+#!/usr/bin/env bash
+# ตัวเรียก Arena Proxy — สร้างโดย arena-proxy.sh --install
+# ลบด้วย: arena-proxy --uninstall
+exec bash "$SELF_DIR/arena-proxy.sh" "\$@"
+EOF
+  chmod 755 "$shim"
+  ok "ติดตั้งคำสั่งแล้ว: $shim"
+
+  # ~/.local/bin ต้องอยู่ใน PATH — ถ้าไม่มีให้บอกวิธีเพิ่ม
+  case ":${PATH}:" in
+    *":${bin_dir}:"*) ;;
+    *)
+      warn "$bin_dir ยังไม่อยู่ใน PATH ของเชลล์นี้"
+      info "เปิด terminal ใหม่ (หรือ source ~/.profile) แล้วลองอีกครั้ง"
+      info "ถ้ายังไม่ได้: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc"
+      ;;
+  esac
+}
+
 uninstall_desktop() {
+  # ลบคำสั่งใน PATH ด้วย
+  local shim
+  for shim in "${HOME}/.local/bin/arena-proxy" "/usr/local/bin/arena-proxy"; do
+    if [[ -f $shim ]] && grep -q "arena-proxy.sh --install\|arena-proxy.sh \"\$@\"" "$shim" 2>/dev/null; then
+      rm -f "$shim" && ok "ลบคำสั่ง: $shim"
+    fi
+  done
   local f1="${XDG_DATA_HOME:-$HOME/.local/share}/applications/arena-proxy.desktop"
   local f2="/usr/share/applications/arena-proxy.desktop"
   local removed=0
@@ -227,6 +271,254 @@ PY
   esac
 }
 
+
+# ─────────────────────────────── doctor ──
+# ตรวจสาเหตุจริงของ "Firefox ใช้ได้ แต่แอปอื่นไม่ / บางทีก็ใช้ไม่ได้"
+# และตรวจสุขภาพฟอนต์/locale ที่ทำให้เดสก์ท็อปอ่านไม่ออก
+doctor_cmd() {
+  local issues=0
+  printf '\n%sArena Proxy %s — ตรวจเชิงลึก%s\n' "$C_WA" "$VERSION" "$C_Z"
+  printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+
+  # ── 1) ค่าที่ GUI บันทึกไว้ ──
+  local st host port kind enabled
+  st="$(cfg get 2>/dev/null || true)"
+  # อ่านจาก config.json ถ้ามี (ไม่พึ่ง import)
+  local cfgfile="$HOME/.config/arena-proxy/config.json"
+  if [[ -f $cfgfile ]]; then
+    host="$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfgfile" | head -1)"
+    port="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$cfgfile" | head -1)"
+    kind="$(sed -n 's/.*"kind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfgfile" | head -1)"
+    enabled="$(sed -n 's/.*"enabled"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' "$cfgfile" | head -1)"
+    printf '  %sค่าที่บันทึกไว้:%s %s://%s:%s  (enabled=%s)\n' \
+      "$C_DI" "$C_Z" "${kind:-http}" "${host:-?}" "${port:-?}" "${enabled:-?}"
+  else
+    info "ยังไม่มี config ที่บันทึกไว้ (ยังไม่เคยกด Apply)"
+  fi
+
+  # ── 2) ★ สำคัญสุด: proxy ที่ตั้งไว้ มีอะไรฟังอยู่จริงไหม ──
+  if [[ -n ${host:-} && -n ${port:-} ]]; then
+    printf '  %sตรวจว่า proxy ทำงานอยู่จริง:%s\n' "$C_DI" "$C_Z"
+    if probe_port "$host" "$port"; then
+      ok "$host:$port มีโปรแกรมฟังอยู่จริง"
+    else
+      err "$host:$port ไม่มีอะไรฟัง — เน็ตทั้งเครื่องจะพังถ้าเปิด proxy ไว้"
+      info "เปิด v2ray/xray/tor ก่อน แล้วค่อยกด Apply"
+      issues=$((issues + 1))
+    fi
+  fi
+
+  # ── 3) NO_PROXY: CIDR ใช้ไม่ได้ → เช็กว่ามี CIDR ค้างอยู่ไหม ──
+  printf '  %sตรวจ no_proxy:%s\n' "$C_DI" "$C_Z"
+  # อ่านทั้ง env ของเชลล์ และค่าใน env.sh (ผู้ใช้อาจยังไม่ได้ source)
+  local np="${no_proxy:-${NO_PROXY:-}}"
+  local envsh="$HOME/.config/arena-proxy/env.sh"
+  if [[ -z $np && -f $envsh ]]; then
+    np="$(sed -n "s/^export no_proxy='\\(.*\\)'$/\1/p" "$envsh" 2>/dev/null | head -1)"
+    [[ -n $np ]] && info "อ่านค่าจาก env.sh (ยังไม่ได้ source ในเชลล์นี้)"
+  fi
+  if [[ -z $np ]]; then
+    info "ยังไม่ได้ตั้ง no_proxy ในเชลล์นี้"
+  elif grep -qE '(^|,)[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' <<<"$np"; then
+    warn "no_proxy มี CIDR (เช่น 10.0.0.0/8) ซึ่งโปรแกรมส่วนใหญ่ไม่รองรับ"
+    info "CIDR ไม่มีผลจริง — ต้องใส่ IP/hostname ตรง ๆ"
+    info "ตัวอย่างที่ใช้ได้: localhost,127.0.0.1,192.168.43.1,172.20.10.1"
+    issues=$((issues + 1))
+  else
+    ok "no_proxy ไม่มี CIDR"
+  fi
+
+  # ── 4) proxy ในเชลล์ปัจจุบัน vs ที่บันทึกไว้ (ตัวการ 'บางทีก็ใช้ไม่ได้') ──
+  local cur_http="${http_proxy:-${HTTP_PROXY:-}}"
+  local from_file=0
+  if [[ -z $cur_http && -f $envsh ]]; then
+    cur_http="$(sed -n "s/^export http_proxy='\\(.*\\)'$/\1/p" "$envsh" 2>/dev/null | head -1)"
+    [[ -n $cur_http ]] && from_file=1
+  fi
+  if ((from_file)); then
+    printf '  %sproxy ใน env.sh:%s %s %s\n' "$C_DI" "$C_Z" "${cur_http:-<ไม่มี>}" "(ยังไม่ได้ source)"
+  else
+    printf '  %sproxy ในเชลล์นี้:%s %s\n' "$C_DI" "$C_Z" "${cur_http:-<ไม่มี>}"
+  fi
+  if [[ -n $cur_http && -n ${host:-} ]]; then
+    if [[ $cur_http != *"$host:$port"* ]]; then
+      warn "ไม่ตรงกับที่บันทึกไว้ — shell นี้ยังใช้ค่าเก่า"
+      info "เปิด terminal ใหม่ หรือ: source ~/.config/arena-proxy/env.sh"
+      issues=$((issues + 1))
+    fi
+  fi
+
+  # ── 5) scheme ของ http_proxy (curl/apt รับเฉพาะ http://) ──
+  if [[ $cur_http == socks* ]]; then
+    err "http_proxy เป็น '$cur_http' — curl/apt/wget จะใช้ไม่ได้"
+    info "โปรแกรมเหล่านี้ต้องการ http:// เท่านั้น"
+    info "ถ้าใช้ SOCKS5: ตั้ง all_proxy=socks5h://... และ http_proxy=http://..."
+    issues=$((issues + 1))
+  fi
+
+  # ── 6) desktop ภาษาเพี้ยน — fontconfig cache / locale / ดิสก์ ──
+  printf '  %sสุขภาพฟอนต์และภาษา:%s\n' "$C_DI" "$C_Z"
+  if have fc-list; then
+    local nth
+    nth="$(fc-list :lang=th 2>/dev/null | wc -l)"
+    if [[ ${nth:-0} -gt 0 ]]; then
+      ok "ฟอนต์ไทย: $nth ตัว"
+    else
+      err "ไม่พบฟอนต์ไทย — เมนู/ชื่อแอปจะเป็นกล่อง"
+      info "แก้: sudo apt install -y fonts-thai-tlwg fonts-noto-core"
+      issues=$((issues + 1))
+    fi
+    if have fc-cache; then
+      local fc_err
+      fc_err="$(fc-cache -n 2>&1 | grep -iE 'error|cannot|failed' || true)"
+      if [[ -n $fc_err ]]; then
+        err "fontconfig มี error — ทำให้เดสก์ท็อปอ่านไม่ออกได้"
+        printf '%s\n' "$fc_err" | head -3 | while IFS= read -r l; do info "$l"; done
+        info "แก้: fc-cache -f -v  (หรือ rm -rf ~/.cache/fontconfig && fc-cache -f)"
+        issues=$((issues + 1))
+      else
+        ok "fontconfig cache ปกติ"
+      fi
+    fi
+  else
+    info "ไม่พบ fc-list (fontconfig) — ข้ามการตรวจฟอนต์"
+  fi
+
+  # locale — ต้องเป็น UTF-8 ไม่งั้นภาษาไทยเพี้ยน
+  local cur_locale
+  cur_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+  case "$cur_locale" in
+    *UTF-8* | *utf8* | "") ok "locale: ${cur_locale:-<ไม่ได้ตั้ง>}" ;;
+    *) warn "locale '$cur_locale' ไม่ใช่ UTF-8 — ภาษาไทยจะแสดงเพี้ยน"
+       info "แก้ชั่วคราว: export LANG=th_TH.UTF-8 (ถ้าติดตั้งไว้)"
+       issues=$((issues + 1)) ;;
+  esac
+
+  # ดิสก์/RAM เต็ม → fontconfig สร้างแคชไม่ได้ → ฟอนต์เพี้ยนทั้งระบบ
+  local used
+  used="$(df -P "$HOME" 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $5}')"
+  if [[ -n $used ]] && ((used >= 90)); then
+    err "ดิสก์ใช้ ${used}% — เต็มจน fontconfig สร้างแคชไม่ได้ (สาเหตุฟอนต์เพี้ยน)"
+    issues=$((issues + 1))
+  elif [[ -n $used ]]; then
+    ok "ดิสก์ใช้ ${used}%"
+  fi
+
+  # ── สรุป ──
+  printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+  if ((issues == 0)); then
+    ok "ไม่พบปัญหา"
+  else
+    warn "พบ $issues จุดที่ควรแก้ (ดูข้อความด้านบน)"
+    printf '  %sถ้าเน็ตพังและต้องปลด proxy ทันที: arena-proxy --safe-off%s\n' "$C_DI" "$C_Z"
+  fi
+  printf '\n'
+  return $((issues > 0))
+}
+
+# ตรวจว่ามีอะไรฟังพอร์ตนั้นไหม (ลองต่อ TCP สั้น ๆ)
+probe_port() {
+  local host=$1 port=$2
+  python3 -c '
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+if host in ("0.0.0.0", ""):
+    host = "127.0.0.1"
+try:
+    s = socket.create_connection((host, port), timeout=2)
+    s.close()
+except OSError:
+    sys.exit(1)
+sys.exit(0)
+' "$host" "$port" 2>/dev/null
+}
+
+# ปลด proxy ทุกชั้นแบบไม่พึ่ง GUI — ใช้เมื่อเน็ตพังจนเปิด GUI ไม่ได้
+safe_off() {
+  printf '\n%sปลด proxy ทุกชั้น (safe-off)%s\n' "$C_WA" "$C_Z"
+  [[ ${EUID:-$(id -u)} -ne 0 ]] && ! have sudo && warn "ไม่ได้เป็น root — จะปลดได้เฉพาะส่วนของผู้ใช้"
+
+  # 1) GNOME
+  if have gsettings && [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    gsettings set org.gnome.system.proxy mode none 2>/dev/null &&
+      ok "GNOME: mode=none" || warn "GNOME: ตั้งไม่ได้ (ไม่มี D-Bus?)"
+  else
+    info "GNOME: ข้าม (ไม่มี gsettings/D-Bus)"
+  fi
+
+  # 2) XFCE
+  if have xfconf-query; then
+    xfconf-query -c xfce4-session -p /system/proxy/mode -n -t string -s none 2>/dev/null &&
+      ok "XFCE: mode=none" || warn "XFCE: ตั้งไม่ได้"
+  else
+    info "XFCE: ข้าม (ไม่มี xfconf-query)"
+  fi
+
+  # 3) shell env (ไฟล์)
+  local ep="$HOME/.config/arena-proxy/env.sh"
+  if [[ -f $ep ]]; then
+    if python3 -c '
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+keys = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+        "all_proxy", "ALL_PROXY", "ftp_proxy", "FTP_PROXY",
+        "no_proxy", "NO_PROXY"]
+body = "# ปลด proxy แล้ว (arena-proxy --safe-off)\n"
+body += "".join("unset {} 2>/dev/null || true\n".format(k) for k in keys)
+p.write_text(body, encoding="utf-8")
+' "$ep" 2>/dev/null; then
+      ok "env.sh: เปลี่ยนเป็น unset แล้ว"
+    else
+      rm -f "$ep" && ok "env.sh: ลบไฟล์ (เขียนใหม่ไม่ได้)"
+    fi
+  else
+    info "env.sh ไม่มีอยู่แล้ว — ไม่มีอะไรต้องปลด"
+  fi
+
+  # 4) apt
+  if [[ -f /etc/apt/apt.conf.d/95arena-proxy ]] && [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    rm -f /etc/apt/apt.conf.d/95arena-proxy && ok "apt: ลบ proxy แล้ว"
+  elif [[ -f /etc/apt/apt.conf.d/95arena-proxy ]]; then
+    info "apt: ต้องรันด้วย sudo เพื่อลบ /etc/apt/apt.conf.d/95arena-proxy"
+  fi
+
+  # 5) ค่าในสถานะ
+  local cfgfile="$HOME/.config/arena-proxy/config.json"
+  if [[ -f $cfgfile ]]; then
+    python3 -c '
+import json, sys, pathlib
+p = pathlib.Path(sys.argv[1])
+try:
+    d = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+d["enabled"] = False
+p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+' "$cfgfile" 2>/dev/null && ok "config: enabled=false"
+  fi
+
+  printf '\n'
+  info "เชลล์นี้ยังมีค่าเดิมอยู่ — รัน:"
+  info "  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY"
+  info "แล้วเปิด terminal ใหม่"
+  printf '\n'
+}
+
+# อ่านค่าจาก config ผ่าน python (ใช้ใน doctor)
+cfg() {
+  ( cd "$SELF_DIR" || return 1
+    python3 -c '
+import sys
+sys.path.insert(0, ".")
+try:
+    import arena_proxy_core as c
+except Exception:
+    sys.exit(1)
+st = c.load_state()
+print("{}://{}:{} enabled={}".format(st.kind, st.host, st.port, st.enabled))
+' 2>/dev/null )
+}
+
 # ─────────────────────────────────── main ──
 case "${1:-}" in
   --check | -c)
@@ -236,6 +528,14 @@ case "${1:-}" in
   --install | -i)
     shift || true
     install_desktop "$@"
+    exit 0
+    ;;
+  --doctor | -d)
+    doctor_cmd
+    exit $?
+    ;;
+  --safe-off)
+    safe_off
     exit 0
     ;;
   --uninstall)

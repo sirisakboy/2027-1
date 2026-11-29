@@ -370,6 +370,17 @@ class ArenaProxyApp:
             except tk.TclError:
                 pass
             return
+        # ★ guard: ถ้าไม่มีอะไรฟังพอร์ตนี้ การตั้ง proxy จะทำให้ "เน็ตหายทั้งเครื่อง"
+        #   (ผู้ใช้เจอกรณีนี้จริง: ตั้ง socks5h://127.0.0.1:8080 แล้ว proxy ยังไม่เปิด)
+        listening = self._port_listening(st.host, int(st.port))
+        if listening is False:
+            self.log("warn", f"ไม่มีโปรแกรมไหนฟัง {st.host}:{st.port} อยู่เลย")
+            self.log("info", "ถ้าตั้ง proxy ตอนนี้ แอปทุกตัวที่เคารพ http_proxy จะต่อไม่ออก")
+            self.log("info", "(Firefox จะยังใช้ได้เพราะตั้ง proxy แยกของตัวเอง — นี่คือสาเหตุที่ดูเหมือน 'บางทีก็ใช้ไม่ได้')")
+            if not self._confirm_apply_without_proxy(st):
+                self.log("info", "ยกเลิกแล้ว — เปิด proxy (v2ray/xray/tor) แล้วกด Apply อีกครั้ง")
+                return
+
         self.log("head", f"Apply → {st.url()}  (GNOME={st.apply_gnome} XFCE={st.apply_xfce} apt={st.apply_apt})")
         self._set_busy(True)
 
@@ -500,6 +511,23 @@ class ArenaProxyApp:
             self.root.after(0, lambda: (self._set_busy(False), self._refresh_status()))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_apply_without_proxy(self, st) -> bool:
+        """ถามผู้ใช้ว่าจะตั้ง proxy ทั้งที่ไม่มีอะไรฟังหรือไม่ — คืน True = ยอมทำต่อ
+
+        ถามเฉพาะเมื่อมีจอจริง (เทสต์ใช้ stub จะตอบ True อัตโนมัติ)
+        """
+        try:
+            return bool(messagebox.askyesno(
+                "proxy ยังไม่ทำงาน",
+                f"ไม่มีโปรแกรมไหนฟัง {st.host}:{st.port} อยู่ในเครื่องนี้\n\n"
+                "ถ้าตั้ง proxy ทั้งเครื่องตอนนี้ แอปส่วนใหญ่จะต่ออินเทอร์เน็ตไม่ได้\n"
+                "(แต่ Firefox จะยังใช้ได้ เพราะมันตั้ง proxy แยก)\n\n"
+                "ต้องการตั้งต่อหรือไม่?",
+                parent=self.root,
+            ))
+        except tk.TclError:
+            return True
 
     @staticmethod
     def _port_listening(host: str, port: int) -> bool | None:

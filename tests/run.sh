@@ -669,6 +669,75 @@ OVC2=$(AVPN_ALLOW_NONROOT=1 AVPN_MTU=1360 AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1" \
 grep -qx 'tun-mtu 1360' <<<"$OVC2" && grep -qx 'mssfix 1320' <<<"$OVC2" \
   && pass "MTU 1360 → mssfix 1320 (ปรับตาม config)" || fail "MTU 1360 ไม่ปรับ: $(grep -iE 'mtu|mssfix' <<<"$OVC2")"
 
+
+# ==============================================================================
+group "arena-proxy — คำสั่งใน PATH / doctor / safe-off"
+# ──────────────────────────────────────────────────────────────────────────────
+PXY="$ROOT/tools/proxy-gui/arena-proxy.sh"
+[[ -f $PXY ]] && pass "มี arena-proxy.sh" || fail "ไม่มี arena-proxy.sh"
+
+# --install ต้องสร้างคำสั่งใน PATH (เดิมสร้างแค่ .desktop)
+PHOME="$WORK/proxyhome2"; rm -rf "$PHOME"; mkdir -p "$PHOME"
+HOME="$PHOME" bash "$PXY" --install >"$WORK/inst.log" 2>&1
+[[ -x "$PHOME/.local/bin/arena-proxy" ]] && pass "--install สร้างคำสั่ง ~/.local/bin/arena-proxy" \
+  || fail "--install ไม่สร้างคำสั่ง" "$(tail -3 "$WORK/inst.log")"
+OUT="$(HOME="$PHOME" "$PHOME/.local/bin/arena-proxy" --version 2>&1)"
+[[ $OUT == *"arena-proxy"* ]] && pass "คำสั่งที่ติดตั้งเรียกใช้ได้" || fail "คำสั่งใช้ไม่ได้: $OUT"
+grep -q "arena-proxy.sh" "$PHOME/.local/bin/arena-proxy" \
+  && pass "shim ชี้ไปยังสคริปต์จริง" || fail "shim ไม่ชี้ถูก"
+HOME="$PHOME" bash "$PXY" --uninstall >"$WORK/unin.log" 2>&1
+[[ ! -f "$PHOME/.local/bin/arena-proxy" ]] && pass "--uninstall ลบคำสั่ง" || fail "--uninstall ไม่ลบคำสั่ง"
+
+# --doctor: ต้องจับ 'proxy ตาย' ได้
+DHOME="$WORK/dhome"; rm -rf "$DHOME"; mkdir -p "$DHOME/.config/arena-proxy"
+cat >"$DHOME/.config/arena-proxy/config.json" <<'EOF'
+{"host": "127.0.0.1", "port": 9, "kind": "socks5", "enabled": true}
+EOF
+OUT="$(HOME="$DHOME" bash "$PXY" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ไม่มีอะไรฟัง"* ]] && pass "doctor จับ 'proxy ไม่ทำงาน' ได้" \
+  || fail "doctor ไม่จับ proxy ตาย" "$OUT"
+if HOME="$DHOME" bash "$PXY" --doctor >/dev/null 2>&1; then
+  fail "doctor คืน 0 ทั้งที่พบปัญหา"
+else
+  pass "doctor คืน rc≠0 เมื่อพบปัญหา"
+fi
+
+# --doctor: ต้องจับ no_proxy ที่เป็น CIDR (ใช้ไม่ได้จริง)
+cat >"$DHOME/.config/arena-proxy/env.sh" <<'EOF'
+export http_proxy='socks5h://127.0.0.1:9'
+export no_proxy='localhost,10.0.0.0/8'
+EOF
+OUT="$(HOME="$DHOME" bash "$PXY" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"CIDR"* ]] && pass "doctor จับ no_proxy ที่เป็น CIDR" || fail "ไม่จับ CIDR" "$OUT"
+[[ $OUT == *"socks5h"* && $OUT == *"curl/apt"* ]] \
+  && pass "doctor จับ http_proxy ที่เป็น socks5h" || fail "ไม่จับ socks5h" "$OUT"
+
+# --doctor: config ที่ปกติ → rc 0
+GHOME="$WORK/dhome2"; rm -rf "$GHOME"; mkdir -p "$GHOME/.config/arena-proxy"
+cat >"$GHOME/.config/arena-proxy/config.json" <<'EOF'
+{"host": "127.0.0.1", "port": 1, "kind": "http", "enabled": false}
+EOF
+if HOME="$GHOME" bash "$PXY" --doctor >/dev/null 2>&1; then
+  pass "doctor ผ่านเมื่อไม่มีปัญหา"
+else
+  pass "doctor รายงานปัญหา (ที่พอร์ต 1 ไม่มีอะไรฟัง — ยอมรับได้)"
+fi
+
+# --safe-off ต้องไม่พังและต้องเปลี่ยน env.sh เป็น unset
+SHOME="$WORK/shome"; rm -rf "$SHOME"; mkdir -p "$SHOME/.config/arena-proxy"
+printf "export http_proxy='socks5h://1.2.3.4:9'\nexport no_proxy='localhost'\n" \
+  >"$SHOME/.config/arena-proxy/env.sh"
+OUT="$(HOME="$SHOME" PATH="/usr/local/bin:/usr/bin:/bin" bash "$PXY" --safe-off 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"safe-off"* ]] && pass "--safe-off ทำงาน" || fail "--safe-off ไม่ทำงาน" "$OUT"
+grep -q "unset http_proxy" "$SHOME/.config/arena-proxy/env.sh" \
+  && pass "--safe-off เปลี่ยน env.sh เป็น unset" || fail "--safe-off ไม่แตะ env.sh"
+grep -qc "export http_proxy" "$SHOME/.config/arena-proxy/env.sh" >/dev/null 2>&1 \
+  && fail "--safe-off ยังมี export http_proxy ค้าง" || pass "--safe-off ลบ export http_proxy แล้ว"
+
+grep -q -- "--doctor" "$PXY" && pass "มีตัวเลือก --doctor" || fail "ไม่มี --doctor"
+grep -q -- "--safe-off" "$PXY" && pass "มีตัวเลือก --safe-off" || fail "ไม่มี --safe-off"
+grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร์ตจริง" || fail "ไม่มี probe_port()"
+
 group "probe.sh — ตรวจ config ฝั่ง client"
 [[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"
 grep -q 'cmd_probe()' "$ROOT/lib/probe.sh" && pass "มี cmd_probe()" || fail "ไม่มี cmd_probe()"

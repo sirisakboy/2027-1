@@ -32,20 +32,35 @@ cd 2027-1/tools/proxy-gui
 # 2) ตรวจความพร้อมก่อน (ไม่แก้อะไร)
 bash arena-proxy.sh --check
 
-# 3) ติดตั้งลงเมนูแอป แล้วเปิดจากเมนู "Arena Proxy"
+# 3) ติดตั้ง: วางเมนู + สร้างคำสั่ง `arena-proxy` ใน PATH
 bash arena-proxy.sh --install
+#    → ~/.local/bin/arena-proxy  (เรียกได้จากทุกที่หลังเปิด terminal ใหม่)
 
 # หรือรันตรง ๆ ไม่ติดตั้ง
 bash arena-proxy.sh
 ```
 
+หลังติดตั้งแล้วใช้จากที่ไหนก็ได้:
+
+```bash
+arena-proxy              # เปิด GUI
+arena-proxy --doctor     # ตรวจเชิงลึกว่าทำไมเน็ตไม่ทำงาน
+arena-proxy --safe-off   # ปลด proxy ทุกชั้น (เมื่อเน็ตพังจนเปิด GUI ไม่ได้)
+arena-proxy --uninstall  # ถอนเมนู + คำสั่ง
+```
+
+> `--install` **สร้างคำสั่งให้ด้วย** ไม่ใช่แค่เมนู — ก่อนหน้านี้ต้อง `cd` เข้า
+> `tools/proxy-gui` ทุกครั้ง ซึ่งเป็นเหตุผลที่หา `arena-proxy` ไม่เจอ
+
 | คำสั่ง | ทำอะไร |
 |---|---|
 | `bash arena-proxy.sh` | เปิด GUI (ติดตั้ง `python3-tk` ให้ก่อนถ้ายังไม่มี) |
 | `bash arena-proxy.sh --check` | รายงานว่าขาดอะไร (tkinter / gsettings / D-Bus / Firefox) |
-| `bash arena-proxy.sh --install` | วาง `.desktop` ลงเมนูของผู้ใช้ |
+| `bash arena-proxy.sh --install` | วาง `.desktop` **+ สร้างคำสั่ง `arena-proxy`** ใน `~/.local/bin` |
+| `bash arena-proxy.sh --doctor` | ตรวจว่า proxy ยังทำงาน, no_proxy ใช้ได้, locale/ฟอนต์ปกติ |
+| `bash arena-proxy.sh --safe-off` | ปลด proxy ทุกชั้นแบบไม่ต้องเปิด GUI (ใช้เมื่อเน็ตพัง) |
 | `sudo bash arena-proxy.sh --install --system` | วางทั้งเครื่อง (`/usr/share/applications`) |
-| `bash arena-proxy.sh --uninstall` | เอาออกจากเมนู |
+| `bash arena-proxy.sh --uninstall` | เอาออกจากเมนู + ลบคำสั่ง |
 | `bash arena-proxy.sh --cli on 127.0.0.1 8080` | ใช้แบบไม่มีจอ (SSH ได้) |
 | `bash arena-proxy.sh --cli off` / `status` | ปิด / ดูสถานะ |
 
@@ -103,20 +118,52 @@ bash arena-proxy.sh
 2. ยิง `curl -x http://IP:Port https://ifconfig.me/ip` (ถ้าไม่มี curl ข้าม)
 3. รายงานในช่องบันทึก
 
-## no_proxy ที่ใส่มาให้ (สำคัญ)
+## no_proxy ที่ใส่มาให้ (สำคัญ — เคยผิด)
 
 ```
 localhost, 127.0.0.1, ::1, *.local,
-10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
-10.8.0.0/24, 10.9.0.0/24
+192.168.43.1, 192.168.42.129, 172.20.10.1,   ← เกตเวย์มือถือ
+10.0.0.1, 192.168.1.1, 192.168.0.1,          ← เกตเวย์บ้าน/ออฟฟิศ
+10.8.0.1, 10.9.0.1, 10.9.1.1                 ← DNS ของ Arena VPN
 ```
+
+### ⚠️ ทำไมไม่มี CIDR แล้ว
+
+เวอร์ชันก่อนใส่ `10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10`
+ซึ่ง **ไม่มีผลเลย** — `no_proxy` ไม่รองรับ CIDR ตามสเปก (RFC 7230) และ
+`getproxies()`/`proxy_bypass()` ของ Python ก็ไม่รองรับ
+
+พิสูจน์แล้ว:
+
+```python
+os.environ["NO_PROXY"] = "localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16"
+proxy_bypass("192.168.43.1")   # → False  (ควรเป็น True!)
+```
+
+**ผลจริง**: ตอนแชร์เน็ตจากมือถือ แอปจะยิงเกตเวย์ `192.168.43.1` ผ่าน proxy
+ที่ไม่มีอะไรฟัง → timeout เงียบ ๆ → *"บางทีก็ใช้ไม่ได้"*
+
+จึงเปลี่ยนเป็น **IP จริงของเกตเวย์** ที่พบได้บ่อย (ดูตารางด้านบน)
 
 | รายการ | ทำไมต้องมี |
 |---|---|
 | `127.0.0.1`, `localhost` | **ห้ามตัดออก** — ถ้า proxy อยู่เครื่องเดียวกันจะ loop และ portal/VPN API พัง |
-| `10.8.0.0/24` | WireGuard ของ Arena VPN |
-| `10.9.0.0/24` | OpenVPN ของ Arena VPN |
-| `100.64.0.0/10` | CGNAT ของเน็ตบ้าน — กัน proxy วกกลับเข้าเน็ตตัวเอง |
+| `192.168.43.1` | Android hotspot — ต้องเข้า hotsport config ได้โดยไม่ผ่าน proxy |
+| `172.20.10.1` | iPhone hotspot |
+| `10.8.0.1` | DNS ในอุโมงค์ WireGuard ของ Arena VPN |
+| `10.9.0.1`, `10.9.1.1` | DNS ในอุโมงค์ OpenVPN |
+
+## http_proxy กับ SOCKS5 (เคยพัง)
+
+`http_proxy` **ต้องเป็น `http://` เท่านั้น** — curl, wget, apt, git ไม่รู้จัก
+`socks5h://` ในตัวแปรนี้ (เดิมสคริปต์เขียน `http_proxy='socks5h://…'` → apt พังทันที)
+
+| ตัวแปร | ค่าที่ถูกต้อง |
+|---|---|
+| `http_proxy` / `https_proxy` | `http://127.0.0.1:8080` (HTTP proxy เท่านั้น) |
+| `all_proxy` | `socks5h://127.0.0.1:1080` (SOCKS5 ใช้ช่องนี้) |
+
+GUI จึงไม่ตั้ง `http_proxy` เลยเมื่อเลือกชนิด `socks5` — ตั้งแค่ `all_proxy`
 
 ## ใช้ร่วมกับ Arena VPN
 
@@ -146,7 +193,50 @@ arena-vpn proxy start ubuntu@<vm-ip>
 | `apt` ไม่เปลี่ยน | ไม่ได้เป็น root | เปิดผ่านไอคอนเมนู (ใช้ `pkexec`) หรือ `sudo -E` |
 | ตั้งแล้ว curl ยังไม่เปลี่ยน | shell เก่ายังถือค่าเดิม | เปิด terminal ใหม่ / `source ~/.config/arena-proxy/env.sh` |
 | Sync ไม่เจอโปรไฟล์ | ยังไม่เคยเปิด Firefox | เปิด Firefox หนึ่งครั้งก่อน |
-| เน็ตหายหลัง Apply | proxy ตาย/IP ผิด | กด **OFF** → คืนค่าเดิมทันที |
+| เน็ตหายหลัง Apply | proxy ตาย/IP ผิด | `arena-proxy --safe-off` (ไม่ต้องเปิด GUI) หรือกด **OFF** |
+| ขึ้น `[Errno 111] Connection refused` | ยังไม่ได้เปิด proxy (v2ray/xray/tor) | เปิด proxy ก่อน — GUI จะเตือนก่อน Apply แล้ว |
+| **เดสก์ท็อปภาษาเพี้ยน อ่านไม่ออกทั้งจอ** | fontconfig cache เสีย / ดิสก์เต็ม / locale ไม่ใช่ UTF-8 | ดูหัวข้อถัดไป |
+
+### เดสก์ท็อปอ่านไม่ออก (ชื่อแอปเป็นอักขระมั่ว)
+
+อาการ: เมนู/ชื่อหน้าต่าง/ป้ายปุ่มแสดงอักขระแปลก แม้แต่ภาษาไทยที่เคยอ่านได้
+ต้องรีสตาร์ทเครื่องถึงจะหาย
+
+**นี่ไม่ใช่บั๊กของ Arena Proxy** — โปรแกรมนี้ไม่แตะ locale/ฟอนต์/ธีมเลย
+(ตรวจแล้ว: ไม่มี `localectl`, `update-locale`, `fc-cache`, `Net/ThemeName`)
+
+สาเหตุที่พบบ่อย เรียงตามความน่าเป็น:
+
+| สาเหตุ | ตรวจ | แก้ |
+|---|---|---|
+| **fontconfig cache ถูกสร้างใหม่ระหว่าง `apt install/upgrade`** | `fc-cache -v 2>&1 \| grep -i error` | `fc-cache -f -v` แล้ว `xfce4-panel -r` |
+| แคชเสีย | `rm -rf ~/.cache/fontconfig && fc-cache -f` | รีสตาร์ท session (logout/login) |
+| ฟอนต์ไทยถูกถอน | `fc-list :lang=th \| wc -l` (ต้อง > 0) | `sudo apt install -y fonts-thai-tlwg fonts-noto-core` |
+| locale ไม่ใช่ UTF-8 | `locale \| head -3` | `export LANG=th_TH.UTF-8` |
+| ดิสก์เต็ม → สร้างแคชไม่ได้ | `df -h ~` | ลบ log: `sudo journalctl --vacuum-size=200M` |
+
+**ตรวจทั้งหมดในคำสั่งเดียว:**
+
+```bash
+arena-proxy --doctor
+```
+
+`--doctor` ตรวจให้ทั้ง: proxy ยังทำงานไหม · `no_proxy` มี CIDR ที่ใช้ไม่ได้ไหม ·
+`http_proxy` เป็น `socks5h` (ทำให้ apt พัง) ไหม · ฟอนต์ไทยเหลือกี่ตัว ·
+fontconfig มี error ไหม · locale เป็น UTF-8 ไหม · ดิสก์เต็มไหม
+
+**ถ้าจอเพี้ยนและไม่อยากรีสตาร์ทเครื่อง** — ลองตามลำดับ:
+
+```bash
+# 1) รีสตาร์ทเฉพาะ panel + window manager (ไม่ต้อง logout)
+xfce4-panel -r
+xfwm4 --replace &
+
+# 2) ถ้ายังไม่หาย — รีสตาร์ท session (logout/login)
+
+# 3) ถ้ายังไม่หาย — สร้างแคชฟอนต์ใหม่
+fc-cache -f -v
+```
 
 ## ความปลอดภัย
 

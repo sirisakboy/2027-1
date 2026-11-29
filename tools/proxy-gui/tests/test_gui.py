@@ -139,8 +139,14 @@ def test_core():
     ok("ตั้ง use-same-proxy", any("use-same-proxy true" in f for f in flat))
     ih = [c for c in cmds if "ignore-hosts" in c][0][-1]
     ok("ignore-hosts เป็น GVariant array", ih.startswith("[") and ih.endswith("]") and "'localhost'" in ih, ih)
-    ok("ignore-hosts มี WireGuard subnet", "10.8.0.0/24" in ih, ih)
-    ok("ignore-hosts มี CGNAT (กัน loop)", "100.64.0.0/10" in ih, ih)
+    # CIDR ไม่ถูกใช้โดย no_proxy/ignore-hosts (พิสูจน์แล้วว่า proxy_bypass ไม่รองรับ)
+    # → ต้องเป็น IP ตรงของปลายทางที่ต้องข้าม
+    ok("ignore-hosts มี DNS ของอุโมงค์ (IP ตรง)", "10.8.0.1" in ih, ih)
+    ok("ignore-hosts ไม่มี CIDR (ใช้ไม่ได้จริง)",
+       not any("/" in x for x in core.DEFAULT_NO_PROXY), str(core.DEFAULT_NO_PROXY))
+    ok("ignore-hosts มีเกตเวย์มือถือ (Android hotspot)",
+       "192.168.43.1" in ih, ih)
+    ok("ignore-hosts มีเกตเวย์ iPhone hotspot", "172.20.10.1" in ih, ih)
 
     st_socks = core.ProxyState(host="127.0.0.1", port=1080, kind="socks5")
     flat_s = [" ".join(map(str, c)) for c in core.build_gsettings_set(st_socks)]
@@ -177,10 +183,22 @@ def test_core():
     eq("HTTPS_PROXY (ตัวใหญ่)", env["HTTPS_PROXY"], "http://127.0.0.1:8080")
     ok("no_proxy มี localhost", "localhost" in env["no_proxy"])
     ok("no_proxy มี 127.0.0.1 (ห้ามตัด!)", "127.0.0.1" in env["no_proxy"])
-    ok("no_proxy มี 10.8.0.0/24 (WireGuard)", "10.8.0.0/24" in env["no_proxy"])
+    ok("no_proxy มี DNS ของอุโมงค์ (IP ตรง ไม่ใช่ CIDR)", "10.8.0.1" in env["no_proxy"])
+    ok("no_proxy ไม่มี CIDR เลย (จะไม่มีผล)",
+       not any("/" in x for x in core.DEFAULT_NO_PROXY), str(core.DEFAULT_NO_PROXY))
     ok("http ไม่ตั้ง all_proxy (จะพัง curl)", "all_proxy" not in env)
     env_s = core.build_env_vars(core.ProxyState(kind="socks5", port=1080))
     eq("socks5 ตั้ง all_proxy", env_s["all_proxy"], "socks5h://127.0.0.1:1080")
+    # ★ บั๊กจริง: curl/wget/apt ไม่รู้จัก socks5h:// ใน http_proxy
+    ok("socks5 ไม่ตั้ง http_proxy เป็น socks5h (curl/apt จะพัง)",
+       env_s.get("http_proxy", "") == "", str(env_s.get("http_proxy")))
+    ok("socks5 ไม่ตั้ง HTTP_PROXY เป็น socks5h",
+       env_s.get("HTTP_PROXY", "") == "", str(env_s.get("HTTP_PROXY")))
+    # env.sh ต้องไม่เขียน http_proxy=socks5h ด้วย
+    snippet = core.build_env_snippet(core.ProxyState(kind="socks5", port=1080, enabled=True))
+    ok("env.sh ไม่มี export http_proxy='socks5h://...'",
+       "export http_proxy='socks5h" not in snippet, snippet[:200])
+    ok("env.sh ยังมี all_proxy สำหรับ socks5", "all_proxy='socks5h://" in snippet)
 
     on = core.build_env_snippet(core.ProxyState(host="127.0.0.1", port=8080, enabled=True))
     ok("env.sh ตอนเปิดมี export http_proxy", "export http_proxy=" in on)
@@ -241,7 +259,7 @@ def test_core():
     eq("แปลงเป็น state: ชนิด", st.kind, "http")
     ok("คง no_proxy เดิมของ Firefox", "localhost" in st.no_proxy)
     ok("เติม 127.0.0.1 ให้แม้ Firefox ไม่มี", "127.0.0.1" in st.no_proxy)
-    ok("เติม subnet WireGuard ให้", "10.8.0.0/24" in st.no_proxy)
+    ok("เติมปลายทางอุโมงค์ให้ (IP ตรง)", "10.8.0.1" in st.no_proxy)
     ok("ไม่เตือนเมื่ออ่านได้ปกติ", warns == [], str(warns))
 
     # SOCKS ใน Firefox
