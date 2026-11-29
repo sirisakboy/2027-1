@@ -12,6 +12,8 @@
 # ==============================================================================
 set -uo pipefail
 
+# เทสต์สามารถตั้ง GCP_MD_STUB=<โฟลเดอร์> เพื่ออ่าน metadata จากไฟล์
+# แทนการเรียก curl จริง (ตัดปัญหา curl บน CI/Azure ที่ตอบ 169.254.169.254 ได้)
 MD="http://metadata.google.internal/computeMetadata/v1"
 HDR="Metadata-Flavor: Google"
 
@@ -23,7 +25,15 @@ err()  { printf '  %s✖%s %s\n' "$C_NO" "$C_Z" "$*"; }
 warn() { printf '  %s!%s %s\n' "$C_WA" "$C_Z" "$*"; }
 info() { printf '  %s·%s %s\n' "$C_DI" "$C_Z" "$*"; }
 
-md() { curl -s -H "$HDR" --max-time 2 "$MD/$1" 2>/dev/null; }
+md() {
+  if [[ -n ${GCP_MD_STUB:-} ]]; then
+    # stub: อ่านจากไฟล์ เช่น $GCP_MD_STUB/instance/zone
+    local f="$GCP_MD_STUB/$1"
+    [[ -f $f ]] && cat "$f"
+    return 0
+  fi
+  curl -s -H "$HDR" --max-time 2 "$MD/$1" 2>/dev/null
+}
 
 printf '\n%sตรวจ free tier ของ Google Cloud%s\n' "$C_WA" "$C_Z"
 printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"

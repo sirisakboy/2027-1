@@ -768,63 +768,49 @@ grep -q "asia-southeast1" "$DOC" && pass "เตือนว่า Singapore ไ
 OUT="$(bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
 [[ $OUT == *"ไม่ได้รันบน Google Cloud"* ]] && pass "นอก GCP → บอกให้ชัด" || fail "นอก GCP ไม่บอก"
 
-# จำลอง metadata ของ GCP
-FB="$WORK/fakebin"; mkdir -p "$FB"
-cat > "$FB/curl" <<'FEOF'
-#!/usr/bin/env bash
-# curl ปลอมสำหรับเทสต์: ตอบ metadata ของ GCP เท่านั้น
-url="${@: -1}"
-case "$url" in
-  */instance/id) echo "1234567890" ;;
-  */instance/zone) echo "projects/1/zones/${FAKE_ZONE:-us-central1-a}" ;;
-  */instance/machine-type) echo "projects/1/machineTypes/${FAKE_MT:-e2-micro}" ;;
-  */access-configs/0/external-ip) echo "34.1.2.3" ;;
-  */network-interfaces/0/ip) echo "10.128.0.2" ;;
-  *) echo "" ;;
-esac
-FEOF
-chmod +x "$FB/curl"
-
-# ⚠️ ต้องใช้ PATH ที่มีแต่ curl ปลอมของเรา — ถ้ามี curl จริงปนอยู่
-# บน CI runner (ซึ่งเป็น VM ของ Azure) 169.254.169.254 จะตอบจริง
-# ทำให้ผลเทสต์ไม่แน่นอน (พังบน CI แต่ผ่านบนเครื่อง local)
-RUN_GCP() {
-  # PATH: curl ปลอมก่อน แล้วค่อยเครื่องมือระบบ (ไม่รวม /usr/local/bin ของ CI)
-  env "$@" PATH="$FB:/usr/bin:/bin" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
+# ── จำลอง metadata ของ GCP ด้วย "ไฟล์" แทน curl ──
+# เหตุผล: บน CI runner (VM ของ Azure) 169.254.169.254 ตอบจริง และการควบคุม
+# PATH ให้ใช้ curl ปลอมเชื่อถือได้ยาก (พังเฉพาะบน CI หลายรอบแล้ว)
+# → ใช้ GCP_MD_STUB ที่ตัวสคริปต์รองรับ อ่านจากไฟล์ตรง ๆ = ผลแน่นอน 100%
+mk_md() {
+  local d=$1 zone=${2:-us-central1-a} mt=${3:-e2-micro} ext=${4:-34.1.2.3}
+  rm -rf "$d"; mkdir -p "$d/instance/network-interfaces/0/access-configs/0"
+  echo "1234567890" > "$d/instance/id"
+  echo "projects/1/zones/$zone" > "$d/instance/zone"
+  echo "projects/1/machineTypes/$mt" > "$d/instance/machine-type"
+  echo "$ext" > "$d/instance/network-interfaces/0/access-configs/0/external-ip"
+  echo "10.128.0.2" > "$d/instance/network-interfaces/0/ip"
 }
-# ยืนยันว่าถูกเรียก curl ปลอมจริง ไม่ใช่ curl ของ CI runner
-# (runner ของ GitHub เป็น VM ที่ 169.254.169.254 ตอบได้ → ผลไม่แน่นอน)
-_GOT="$(PATH="$FB:/usr/bin:/bin" command -v curl)"
-[[ $_GOT == "$FB/curl" ]] && pass "เทสต์ใช้ curl ปลอม (ไม่ใช่ของ CI runner)" \
-  || fail "เทสต์ใช้ curl ผิดตัว" "$_GOT"
+MD1="$WORK/md1"
+RUN_GCP() { GCP_MD_STUB="$1" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
 
-OUT="$(RUN_GCP)"
-[[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
+mk_md "$MD1"
+OUT="$(RUN_GCP "$MD1")"
+[[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
-if [[ -n ${CI:-} ]]; then
-  R1="$(RUN_GCP)"
-  printf '::error::DBG1 len=%s\n' "${#R1}"
-  printf '%s\n' "$R1" | head -6 | while IFS= read -r l; do printf '::error::R1| %s\n' "${l:0:150}"; done
-  printf '%s\n' "$R1" | tail -4 | while IFS= read -r l; do printf '::error::R1t| %s\n' "${l:0:150}"; done
-  printf '::error::EQ=%s\n' "$([[ $R1 == "$OUT" ]] && echo same || echo DIFF)"
-  printf '::error::OUTlen=%s R1len=%s\n' "${#OUT}" "${#R1}"
-  # บรรทัดที่อยู่ใน OUT แต่ไม่อยู่ใน R1
-  printf '%s\n' "$OUT" > /tmp/o.txt; printf '%s\n' "$R1" > /tmp/r.txt
-  comm -23 <(sort -u /tmp/o.txt) <(sort -u /tmp/r.txt) | head -5 | while IFS= read -r l; do printf '::error::ONLY_OUT| %s\n' "${l:0:150}"; done
-fi
 [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
 # region สิงคโปร์ → ต้องเตือน
-OUT="$(RUN_GCP FAKE_ZONE=asia-southeast1-b)"
+MD2="$WORK/md2"; mk_md "$MD2" asia-southeast1-b
+OUT="$(RUN_GCP "$MD2")"
 [[ $OUT == *"asia-southeast1 — ไม่อยู่ใน free tier"* ]] && pass "จับ region สิงคโปร์ได้" || fail "ไม่จับ region ผิด"
 [[ $OUT == *"ถูกเก็บเงิน"* ]] && pass "บอกว่าโดนเก็บเงิน" || fail "ไม่บอกว่าโดนเก็บเงิน"
+[[ $OUT == *"จุดที่ทำให้ถูกเก็บเงิน"* ]] && pass "สรุปจำนวนจุดที่ผิด" || fail "ไม่สรุปจำนวน"
 
 # machine type ใหญ่ → ต้องเตือน
-OUT="$(RUN_GCP FAKE_MT=e2-small)"
+MD3="$WORK/md3"; mk_md "$MD3" us-central1-a e2-small
+OUT="$(RUN_GCP "$MD3")"
 [[ $OUT == *"e2-small — ฟรีเฉพาะ e2-micro"* ]] && pass "จับ e2-small ได้" || fail "ไม่จับ e2-small"
 
-# ต้องเตือนค่า IP เสมอ (ทุกกรณี)
-[[ $OUT == *"3.65"* || $OUT == *"0.005"* ]] && pass "เตือนค่า external IP" || fail "ไม่เตือนค่า IP"
+# ต้องเตือนค่า IP เสมอ (ทุกกรณี) — รวมถึงตอนที่ฟรี
+mk_md "$MD1"
+OUT="$(RUN_GCP "$MD1")"
+[[ $OUT == *"0.005"* || $OUT == *"3.65"* ]] && pass "เตือนค่า external IP" || fail "ไม่เตือนค่า IP"
+
+# ไม่มี external IP → ไม่ควรเตือนค่า IP
+MD4="$WORK/md4"; mk_md "$MD4"; echo -n "" > "$MD4/instance/network-interfaces/0/access-configs/0/external-ip"
+OUT="$(RUN_GCP "$MD4")"
+[[ $OUT == *"ไม่มี External IPv4"* ]] && pass "ไม่มี ext IP → บอกว่าฟรี" || fail "ไม่แยกเคสไม่มี ext IP"
 
 group "doctor — ต้องไม่เตือนหลอก + --fix ต้องซ่อมได้"
 # ──────────────────────────────────────────────────────────────────────────────
