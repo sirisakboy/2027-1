@@ -802,9 +802,11 @@ OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
 if [[ -n ${CI:-} ]]; then
-  printf '::error::DBG len=%s\n' "${#OUT}"
-  printf '::error::DBG hex_tail=%s\n' "$(printf '%s' "$OUT" | tail -c 120 | od -An -c | tr -d '\n' | head -c 300)"
-  printf '::error::DBG grep=%s\n' "$(printf '%s' "$OUT" | grep -c 'free tier' || true)"
+  R1="$(RUN_GCP)"
+  printf '::error::DBG1 len=%s\n' "${#R1}"
+  printf '%s\n' "$R1" | head -6 | while IFS= read -r l; do printf '::error::R1| %s\n' "${l:0:150}"; done
+  printf '%s\n' "$R1" | tail -4 | while IFS= read -r l; do printf '::error::R1t| %s\n' "${l:0:150}"; done
+  printf '::error::DBG_eq=%s\n' "$([[ $R1 == "$OUT" ]] && echo same || echo DIFF)"
 fi
 [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
