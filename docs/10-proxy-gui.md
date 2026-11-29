@@ -59,6 +59,7 @@ arena-proxy --uninstall  # ถอนเมนู + คำสั่ง
 | `bash arena-proxy.sh --install` | วาง `.desktop` **+ สร้างคำสั่ง `arena-proxy`** ใน `~/.local/bin` |
 | `bash arena-proxy.sh --doctor` | ตรวจว่า proxy ยังทำงาน, no_proxy ใช้ได้, locale/ฟอนต์ปกติ |
 | `bash arena-proxy.sh --safe-off` | ปลด proxy ทุกชั้นแบบไม่ต้องเปิด GUI (ใช้เมื่อเน็ตพัง) |
+| `bash arena-proxy.sh --snapshot` | ดูค่าสำรองของระบบ (`show` / `restore` / `prune`) |
 | `sudo bash arena-proxy.sh --install --system` | วางทั้งเครื่อง (`/usr/share/applications`) |
 | `bash arena-proxy.sh --uninstall` | เอาออกจากเมนู + ลบคำสั่ง |
 | `bash arena-proxy.sh --cli on 127.0.0.1 8080` | ใช้แบบไม่มีจอ (SSH ได้) |
@@ -164,6 +165,105 @@ proxy_bypass("192.168.43.1")   # → False  (ควรเป็น True!)
 | `all_proxy` | `socks5h://127.0.0.1:1080` (SOCKS5 ใช้ช่องนี้) |
 
 GUI จึงไม่ตั้ง `http_proxy` เลยเมื่อเลือกชนิด `socks5` — ตั้งแค่ `all_proxy`
+
+## สำรองค่าเดิมของระบบ + คืนค่าอัตโนมัติ
+
+### ก่อนแก้ไขอะไร → สำรองทุกชั้นให้ก่อน
+
+กด **Apply** ครั้งแรก โปรแกรมจะเก็บค่าเดิมของระบบไว้ที่
+`~/.config/arena-proxy/original.json` — **ไม่ทับของเดิม** (เพราะค่าเดิมจริง
+ต้องเป็นค่า "ก่อน" proxy ของเรา ถ้าทับทุกครั้งจะสำรองค่า proxy ของตัวเอง)
+
+| ชั้น | เก็บอะไร |
+|---|---|
+| **GNOME** | `mode`, `ignore-hosts`, `use-same-proxy`, `http/https/socks` host+port (9 ค่า) |
+| **XFCE** | `/system/proxy/*` ทุกคีย์ รวม `mode`, host, port, `ignore-hosts` |
+| **env** | `http_proxy`, `https_proxy`, `no_proxy`, `all_proxy`, … (10 ตัว) |
+| **env.sh** | เดิมมีไฟล์นี้ไหม + เนื้อหาทั้งไฟล์ |
+| **apt** | เดิมมี `/etc/apt/apt.conf.d/95arena-proxy` ไหม |
+
+ดูว่าสำรองอะไรไว้บ้าง:
+
+```bash
+arena-proxy --snapshot
+```
+
+```
+ค่าสำรองของระบบ
+────────────────────────────────────────
+  สำรองเมื่อ     2026-11-29T01:45:12Z
+  GNOME          9 ค่า
+  XFCE           9 ค่า
+  env            3 ตัวแปร
+  env.sh เดิม    no
+  apt proxy เดิม no
+────────────────────────────────────────
+```
+
+### คืนค่าเดิมอัตโนมัติ 4 จังหวะ
+
+| จังหวะ | กลไก | ต้องติดตั้งอะไร |
+|---|---|---|
+| กดปุ่ม **OFF** | `clear_state(restore=True)` | ไม่ต้อง |
+| **ปิดหน้าต่างโปรแกรม** | `WM_DELETE_WINDOW` → `on_close()` | ไม่ต้อง |
+| **รีบูทเครื่อง** | systemd user unit (`arena-proxy-restore.service`) | `arena-proxy --install` |
+| **โปรแกรมถูก kill / เครื่องดับ** | path unit เห็น flag `needs-restore` | `arena-proxy --install` |
+
+#### 1) กด OFF — คืนทุกชั้น
+
+เดิมคืนค่าแค่ GNOME ส่วน XFCE ตั้งแค่ `mode=none` แล้ว `host`/`port` ค้างอยู่
+ตอนนี้คืนค่าจริงจาก snapshot ทุกชั้น
+
+#### 2) ปิดหน้าต่างโปรแกรม
+
+มี checkbox **"คืนค่าเดิมเมื่อปิด"** (เปิดเป็นค่าเริ่มต้น) — ถ้าเปิด proxy ค้างอยู่
+แล้วปิดหน้าต่าง โปรแกรมจะคืนค่าเดิมให้ก่อนปิด
+
+> ทำไมต้องทำ: proxy ที่ตั้งไว้จะค้างใน gsettings/xfconf ตลอดไป ถ้าปิดโปรแกรม
+> แอปทั้งหมดยังชี้ไปที่ proxy ที่อาจตายแล้ว → **เน็ตหายจนต้องรีบูต**
+
+ถ้า **ปิดตัวเลือกนี้** โปรแกรมจะเขียน flag `needs-restore` ไว้แทน
+เพื่อให้ path unit คืนค่าให้ถ้าโปรแกรมตายแบบไม่ทันรันโค้ด
+
+#### 3) รีบูท — systemd user unit
+
+```bash
+bash arena-proxy.sh --install        # ติดตั้งให้อัตโนมัติ
+```
+
+สร้าง 3 ไฟล์:
+
+```
+~/.config/systemd/user/arena-proxy-restore.service
+~/.config/systemd/user/arena-proxy-restore.path
+~/.config/arena-proxy/restore.py
+~/.config/arena-proxy/arena_proxy_core.py   ← copy ไปด้วย (ให้ import ได้ตอนบูต)
+```
+
+service รันตอน boot **เฉพาะเมื่อ** `config.json` มีอยู่ และตรวจว่า
+`enabled=true` หรือ flag ค้างอยู่จริง — ถ้าไม่มีอะไรค้างจะไม่ทำอะไรเลย
+
+> **ต้องเปิด linger** ถ้าจะให้รันตอนบูตโดยไม่ต้องล็อกอิน:
+> `sudo loginctl enable-linger $USER`
+> (`--install` จะบอกให้ถ้ายังไม่ได้เปิด)
+
+#### 4) โปรแกรมถูก kill — path unit
+
+`arena-proxy-restore.path` เฝ้าไฟล์ `needs-restore` อยู่ ถ้าโปรแกรมถูก
+`kill -9` หรือเครื่องดับกลางคัน ไฟล์จะยังอยู่ → systemd เห็น → เรียก service คืนค่าให้
+
+### คำสั่งจัดการ
+
+```bash
+arena-proxy --snapshot            # ดูว่าสำรองอะไรไว้
+arena-proxy --snapshot restore    # คืนค่าจากที่สำรองไว้ (ทุกชั้น)
+arena-proxy --snapshot prune      # ลบทิ้ง (จะสำรองใหม่ตอน Apply ครั้งถัดไป)
+arena-proxy --safe-off            # ปลด proxy ทันที (ไม่พึ่ง snapshot)
+```
+
+### GUI
+
+![ปุ่ม OFF และ checkbox คืนค่า](images/proxy-gui-off.png)
 
 ## ใช้ร่วมกับ Arena VPN
 

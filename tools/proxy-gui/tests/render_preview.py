@@ -573,9 +573,15 @@ def render(state_on: bool, out_path: Path) -> None:
     # ── options ──
     draw_mixed(d, (PAD, y + 6), T("ตั้งกับ:", "Apply to:"), _font=font(15), fill=DIM)
     x = PAD + 54
-    for label, checked in ((app.chk_gnome.cget("text"), app.gnome_var.get()),
-                           (app.chk_xfce.cget("text"), app.xfce_var.get()),
-                           (app.chk_apt.cget("text"), app.apt_var.get())):
+    _chks = [
+        (app.chk_gnome.cget("text"), app.gnome_var.get()),
+        (app.chk_xfce.cget("text"), app.xfce_var.get()),
+        (app.chk_apt.cget("text"), app.apt_var.get()),
+    ]
+    # checkbox ใหม่ (คืนค่าเมื่อปิด) — วาดเมื่อมี
+    if hasattr(app, "chk_restore"):
+        _chks.append((app.chk_restore.cget("text"), app.restore_on_exit_var.get()))
+    for label, checked in _chks:
         d.rounded_rectangle([x, y + 2, x + 15, y + 17], 3,
                             fill=ACCENT if checked else ENTRY, outline=DIM)
         if checked:

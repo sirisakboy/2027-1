@@ -469,8 +469,15 @@ mkdir -p "$WORK/proxyhome"
 grep -q "export http_proxy='http://10.9.9.9:3128'" "$WORK/proxyhome/.config/arena-proxy/env.sh" \
   && pass "env.sh มี http_proxy ที่ถูกต้อง" || fail "env.sh ผิด: $(head -4 "$WORK/proxyhome/.config/arena-proxy/env.sh" 2>/dev/null)"
 (cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --cli off >/dev/null 2>&1)
-grep -q "unset http_proxy" "$WORK/proxyhome/.config/arena-proxy/env.sh" \
-  && pass "--cli off เปลี่ยนเป็น unset" || fail "--cli off ไม่ทำงาน"
+# ปิดแล้วต้องไม่มี http_proxy ค้าง — จะลบ env.sh หรือเขียน unset ก็ได้ (ทั้งคู่ถูก)
+EP="$WORK/proxyhome/.config/arena-proxy/env.sh"
+if [[ ! -f $EP ]]; then
+  pass "--cli off ลบ env.sh (เดิมไม่มีไฟล์นี้ → ไม่ทิ้งของค้าง)"
+elif grep -q "unset http_proxy" "$EP"; then
+  pass "--cli off เปลี่ยนเป็น unset"
+else
+  fail "--cli off ยังมี http_proxy ค้าง" "$(head -3 "$EP" 2>/dev/null)"
+fi
 
 
 # ==============================================================================
@@ -737,6 +744,103 @@ grep -qc "export http_proxy" "$SHOME/.config/arena-proxy/env.sh" >/dev/null 2>&1
 grep -q -- "--doctor" "$PXY" && pass "มีตัวเลือก --doctor" || fail "ไม่มี --doctor"
 grep -q -- "--safe-off" "$PXY" && pass "มีตัวเลือก --safe-off" || fail "ไม่มี --safe-off"
 grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร์ตจริง" || fail "ไม่มี probe_port()"
+
+
+group "arena-proxy — สำรองค่าเดิม + คืนค่าอัตโนมัติ"
+# ──────────────────────────────────────────────────────────────────────────────
+CORE="$ROOT/tools/proxy-gui/arena_proxy_core.py"
+grep -q "def take_snapshot" "$CORE" && pass "มี take_snapshot()" || fail "ไม่มี take_snapshot()"
+grep -q "def read_xfconf_snapshot" "$CORE" && pass "เก็บ XFCE ด้วย (เดิมแค่ GNOME)" || fail "ไม่เก็บ XFCE"
+grep -q "def read_env_snapshot" "$CORE" && pass "เก็บ env ด้วย" || fail "ไม่เก็บ env"
+grep -q "def build_snapshot_restore" "$CORE" && pass "มีตัวคืนค่าทุกชั้น" || fail "ไม่มี build_snapshot_restore"
+grep -q "def auto_restore_on_exit" "$CORE" && pass "มีคืนค่าเมื่อปิดโปรแกรม" || fail "ไม่มี auto_restore_on_exit"
+grep -q "def install_auto_restore" "$CORE" && pass "มีติดตั้ง systemd unit" || fail "ไม่มี install_auto_restore"
+grep -q "SNAP_VERSION = 2" "$CORE" && pass "snapshot version 2" || fail "snapshot version ไม่ถูก"
+
+# GUI ต้องมี checkbox + protocol
+GUI="$ROOT/tools/proxy-gui/arena_proxy_gui.py"
+grep -q "restore_on_exit_var" "$GUI" && pass "GUI มี checkbox คืนค่าเมื่อปิด" || fail "ไม่มี checkbox"
+grep -q 'protocol("WM_DELETE_WINDOW"' "$GUI" && pass "GUI ดักการปิดหน้าต่าง" || fail "ไม่ดัก WM_DELETE_WINDOW"
+grep -q "def on_close" "$GUI" && pass "GUI มี on_close()" || fail "ไม่มี on_close()"
+
+# ทดสอบจริงด้วย python
+SNAPH="$WORK/snaph"; rm -rf "$SNAPH"; mkdir -p "$SNAPH"
+OUT=$(python3 - "$ROOT" "$SNAPH" <<'PYEOF' 2>&1
+import sys
+from pathlib import Path
+root, home = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, root + "/tools/proxy-gui")
+import arena_proxy_core as c
+
+class R:
+    returncode = 0
+    stderr = ""
+    stdout = ""
+c.run = lambda cmd, **k: R()
+c.have = lambda t: t in ("gsettings", "xfconf-query")
+
+snap = c.take_snapshot(home)
+assert snap.get("_version") == 2, "version"
+assert "xfce" in snap and "env" in snap, "missing layers"
+assert "env_sh_existed" in snap, "missing env_sh_existed"
+
+# save/load
+c.save_snapshot(snap, home)
+assert c.load_snapshot(home).get("_created") == snap["_created"], "roundtrip"
+
+# apply ต้องไม่ทับ
+c.save_snapshot({"_version": 2, "_created": "OLD", "gnome": {"a b": "'c'"}}, home)
+c.apply_state(c.ProxyState(host="127.0.0.1", port=8080), home)
+assert c.load_snapshot(home).get("_created") == "OLD", "apply overwrote snapshot!"
+
+# ปิดโปรแกรม → คืนค่า
+c.save_state(c.ProxyState(host="127.0.0.1", port=8080, enabled=True), home)
+c.auto_restore_on_exit(home, enabled=True)
+assert c.load_state(home).enabled is False, "did not disable"
+
+# unit text
+svc = c.restore_service_text(home)
+assert "restore.py --reason boot" in svc, "svc exec"
+assert "needs-restore" in c.restore_path_unit_text(home), "path unit"
+
+print("ALL_OK")
+PYEOF
+)
+if [[ $OUT == *"ALL_OK"* ]]; then
+  pass "snapshot/curnn: ทุกอย่างทำงานจริง (save·load·ไม่ทับ·คืนค่า)"
+else
+  fail "ทดสอบ snapshot ล้มเหลว" "$(printf '%s' "$OUT" | tail -4)"
+fi
+
+# --snapshot CLI
+OUT="$(HOME="$SNAPH" bash "$ROOT/tools/proxy-gui/arena-proxy.sh" --snapshot 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ค่าสำรอง"* || $OUT == *"ยังไม่มีค่าสำรอง"* ]] \
+  && pass "arena-proxy --snapshot ทำงาน" || fail "--snapshot ผิด: $OUT"
+grep -q -- "--snapshot" "$ROOT/tools/proxy-gui/arena-proxy.sh" && pass "มีตัวเลือก --snapshot" || fail "ไม่มี --snapshot"
+grep -q "install_auto_restore_units" "$ROOT/tools/proxy-gui/arena-proxy.sh" \
+  && pass "--install ติดตั้ง unit คืนค่า" || fail "--install ไม่ติดตั้ง unit"
+
+# --install ต้องสร้าง unit จริง
+AH="$WORK/arh"; rm -rf "$AH"; mkdir -p "$AH"
+HOME="$AH" bash "$ROOT/tools/proxy-gui/arena-proxy.sh" --install >/dev/null 2>&1
+[[ -f "$AH/.config/systemd/user/arena-proxy-restore.service" ]] \
+  && pass "--install เขียน service unit" || fail "ไม่มี service unit"
+[[ -f "$AH/.config/systemd/user/arena-proxy-restore.path" ]] \
+  && pass "--install เขียน path unit" || fail "ไม่มี path unit"
+[[ -f "$AH/.config/arena-proxy/restore.py" ]] \
+  && pass "--install เขียน restore.py" || fail "ไม่มี restore.py"
+[[ -f "$AH/.config/arena-proxy/arena_proxy_core.py" ]] \
+  && pass "--install copy core ไปข้าง ๆ (ให้ import ได้ตอนบูต)" || fail "core ไม่ถูก copy"
+
+# restore.py ต้องรันได้จริง
+python3 -c "
+import sys; sys.path.insert(0,'$ROOT/tools/proxy-gui')
+from pathlib import Path
+import arena_proxy_core as c
+h=Path('$AH'); c.save_state(c.ProxyState(host='127.0.0.1',port=8080,enabled=True), h); c.mark_needs_restore(h)"
+OUT="$(HOME="$AH" python3 "$AH/.config/arena-proxy/restore.py" --reason boot 2>&1)"
+[[ $OUT == *"คืนค่าเดิม"* ]] && pass "restore.py รันได้จริง (จำลองตอนบูต)" \
+  || fail "restore.py รันไม่ได้" "$OUT"
 
 group "probe.sh — ตรวจ config ฝั่ง client"
 [[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"

@@ -16,6 +16,7 @@
 #    bash arena-proxy.sh --check        # ตรวจความพร้อมของระบบ (ไม่แก้อะไร)
 #    bash arena-proxy.sh --doctor       # ตรวจเชิงลึก: proxy ยังอยู่ไหม / no_proxy / ฟอนต์ / locale
 #    bash arena-proxy.sh --safe-off     # ปลด proxy ทุกชั้น (ใช้เมื่อเน็ตพังจนเปิด GUI ไม่ได้)
+#    bash arena-proxy.sh --snapshot     # ดูค่าสำรองของระบบ (show|restore|prune)
 #    bash arena-proxy.sh --cli on 127.0.0.1 8080   # ใช้ผ่าน command line
 #    bash arena-proxy.sh --uninstall
 # ==============================================================================
@@ -168,7 +169,41 @@ EOF
 SVG
   # ── คำสั่งใน PATH: ทำให้เรียก `arena-proxy` ได้จากทุกที่ ──
   install_cli_link "$@"
+
+  # ── ระบบคืนค่าเดิมอัตโนมัติ (systemd user unit) ──
+  install_auto_restore_units
   info "เปิดจากเมนู: Arena Proxy"
+}
+
+# ติดตั้ง systemd user unit สำหรับคืนค่าproxy เดิมตอนบูต/โปรแกรมตาย
+install_auto_restore_units() {
+  local out rc
+  out="$( cd "$SELF_DIR" && python3 -c '
+import sys
+sys.path.insert(0, ".")
+try:
+    import arena_proxy_core as c
+except Exception as e:
+    print("IMPORT_FAIL " + str(e))
+    sys.exit(1)
+for r in c.install_auto_restore():
+    print(("OK " if r.ok else "WARN ") + r.label + ": " + r.detail)
+' 2>&1 )"
+  rc=$?
+  if ((rc != 0)); then
+    warn "ติดตั้งระบบคืนค่าอัตโนมัติไม่ได้ — จะยังคืนค่าเมื่อกด OFF/ปิดโปรแกรมได้"
+    printf '%s\n' "$out" | head -3 | while IFS= read -r l; do info "$l"; done
+    return 0
+  fi
+  printf '%s\n' "$out" | while IFS= read -r l; do
+    [[ -z $l ]] && continue
+    case "$l" in
+      OK\ *) ok "${l#OK }" ;;
+      WARN\ *) warn "${l#WARN }" ;;
+      *) info "$l" ;;
+    esac
+  done
+  info "ระบบจะคืนค่า proxy เดิมให้อัตโนมัติเมื่อ: กด OFF · ปิดโปรแกรม · รีบูท"
 }
 
 # ติดตั้งคำสั่ง `arena-proxy` ลง PATH (~/.local/bin หรือ /usr/local/bin)
@@ -519,6 +554,102 @@ print("{}://{}:{} enabled={}".format(st.kind, st.host, st.port, st.enabled))
 ' 2>/dev/null )
 }
 
+
+# ─────────────────────────────── snapshot ──
+# ดู / คืนค่า / ล้างค่าสำรองของระบบ
+snapshot_cmd() {
+  local sub=${1:-show}
+  local out rc
+  case "$sub" in
+    show | "")
+      out="$( cd "$SELF_DIR" && python3 -c '
+import sys, json
+sys.path.insert(0, ".")
+import arena_proxy_core as c
+snap = c.load_snapshot()
+if not snap:
+    print("NONE")
+    raise SystemExit(0)
+print("CREATED " + c.snapshot_age_str(snap))
+print("GNOME " + str(len(snap.get("gnome") or {})))
+print("XFCE " + str(len(snap.get("xfce") or {})))
+print("ENV " + str(len(snap.get("env") or {})))
+print("ENVSH " + ("yes" if snap.get("env_sh_existed") else "no"))
+print("APT " + ("yes" if snap.get("apt_conf_existed") else "no"))
+' . 2>&1 )"
+      rc=$?
+      if ((rc != 0)); then
+        err "อ่านค่าสำรองไม่ได้: $out"
+        return 1
+      fi
+      if [[ $out == "NONE" ]]; then
+        info "ยังไม่มีค่าสำรอง — จะสร้างอัตโนมัติเมื่อกด Apply ครั้งแรก"
+        return 0
+      fi
+      printf '\n%sค่าสำรองของระบบ%s\n' "$C_WA" "$C_Z"
+      printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+      printf '%s\n' "$out" | while IFS=' ' read -r k v; do
+        case "$k" in
+          CREATED) printf '  %-14s %s\n' "สำรองเมื่อ" "$v" ;;
+          GNOME)   printf '  %-14s %s ค่า\n' "GNOME" "$v" ;;
+          XFCE)    printf '  %-14s %s ค่า\n' "XFCE" "$v" ;;
+          ENV)     printf '  %-14s %s ตัวแปร\n' "env" "$v" ;;
+          ENVSH)   printf '  %-14s %s\n' "env.sh เดิม" "$v" ;;
+          APT)     printf '  %-14s %s\n' "apt proxy เดิม" "$v" ;;
+        esac
+      done
+      printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+      info "คืนค่าด้วย: arena-proxy --snapshot restore"
+      info "ลบทิ้งด้วย: arena-proxy --snapshot prune"
+      printf '\n'
+      ;;
+    restore)
+      out="$( cd "$SELF_DIR" && python3 -c '
+import sys
+sys.path.insert(0, ".")
+import arena_proxy_core as c
+snap = c.load_snapshot()
+if not snap:
+    print("NONE")
+    raise SystemExit(0)
+for r in c.clear_state(restore=True):
+    print(("OK " if r.ok else "WARN ") + r.label + ": " + r.detail)
+' . 2>&1 )"
+      rc=$?
+      if [[ $out == "NONE" ]]; then
+        warn "ไม่มีค่าสำรองให้คืน — ใช้ --safe-off แทน"
+        return 1
+      fi
+      printf '\n%sคืนค่าจากที่สำรองไว้%s\n' "$C_WA" "$C_Z"
+      printf '%s\n' "$out" | while IFS= read -r l; do
+        [[ -z $l ]] && continue
+        case "$l" in
+          OK\ *) ok "${l#OK }" ;;
+          WARN\ *) warn "${l#WARN }" ;;
+          *) info "$l" ;;
+        esac
+      done
+      ((rc == 0)) || { err "คืนค่าไม่สำเร็จทั้งหมด"; return 1; }
+      ;;
+    prune)
+      out="$( cd "$SELF_DIR" && python3 -c '
+import sys
+sys.path.insert(0, ".")
+import arena_proxy_core as c
+print("DELETED" if c.prune_snapshot() else "NONE")
+' . 2>&1 )"
+      if [[ $out == "DELETED" ]]; then
+        ok "ลบค่าสำรองแล้ว (ระบบจะสำรองใหม่ตอน Apply ครั้งถัดไป)"
+      else
+        info "ไม่มีค่าสำรองให้ลบ"
+      fi
+      ;;
+    *)
+      die "snapshot: show | restore | prune"
+      ;;
+  esac
+}
+
 # ─────────────────────────────────── main ──
 case "${1:-}" in
   --check | -c)
@@ -537,6 +668,11 @@ case "${1:-}" in
   --safe-off)
     safe_off
     exit 0
+    ;;
+  --snapshot)
+    shift || true
+    snapshot_cmd "$@"
+    exit $?
     ;;
   --uninstall)
     uninstall_desktop
