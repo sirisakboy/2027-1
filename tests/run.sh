@@ -806,7 +806,11 @@ if [[ -n ${CI:-} ]]; then
   printf '::error::DBG1 len=%s\n' "${#R1}"
   printf '%s\n' "$R1" | head -6 | while IFS= read -r l; do printf '::error::R1| %s\n' "${l:0:150}"; done
   printf '%s\n' "$R1" | tail -4 | while IFS= read -r l; do printf '::error::R1t| %s\n' "${l:0:150}"; done
-  printf '::error::DBG_eq=%s\n' "$([[ $R1 == "$OUT" ]] && echo same || echo DIFF)"
+  printf '::error::EQ=%s\n' "$([[ $R1 == "$OUT" ]] && echo same || echo DIFF)"
+  printf '::error::OUTlen=%s R1len=%s\n' "${#OUT}" "${#R1}"
+  # บรรทัดที่อยู่ใน OUT แต่ไม่อยู่ใน R1
+  printf '%s\n' "$OUT" > /tmp/o.txt; printf '%s\n' "$R1" > /tmp/r.txt
+  comm -23 <(sort -u /tmp/o.txt) <(sort -u /tmp/r.txt) | head -5 | while IFS= read -r l; do printf '::error::ONLY_OUT| %s\n' "${l:0:150}"; done
 fi
 [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
