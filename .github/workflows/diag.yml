@@ -1,0 +1,28 @@
+name: diag
+on: [push]
+permissions:
+  contents: write
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run segment
+        run: |
+          set +e
+          bash tests/run.sh > /tmp/r.log 2>&1
+          echo "rc=$?" 
+          {
+            echo "## GCP segment"
+            sed -n '/GCP free tier/,/doctor —/p' /tmp/r.log | sed 's/\x1b\[[0-9;]*m//g'
+            echo "## failures"
+            grep -n "✖" /tmp/r.log | sed 's/\x1b\[[0-9;]*m//g'
+            echo "## tail"
+            tail -5 /tmp/r.log | sed 's/\x1b\[[0-9;]*m//g'
+          } > diag.txt
+          wc -l diag.txt
+      - name: commit
+        run: |
+          git config user.name "ci"; git config user.email "ci@local"
+          git add diag.txt && git commit -m "diag result" || true
+          git push || true
