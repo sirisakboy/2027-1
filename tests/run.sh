@@ -798,7 +798,15 @@ _GOT="$(PATH="$FB:/usr/bin:/bin" command -v curl)"
 OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
-[[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
+if [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]]; then
+  pass "สรุปว่าฟรี (เหลือแค่ค่า IP)"
+else
+  if [[ -n ${CI:-} ]]; then
+    printf '::error::GCP_LEN=%s MATCH=%s\n' "${#OUT}" "$(printf '%s' "$OUT" | grep -c 'ไม่ได้อยู่นอก' || true)"
+    printf '%s\n' "$OUT" | tail -20 | while IFS= read -r l; do printf '::error::GCP| %s\n' "${l:0:190}"; done
+  fi
+  fail "สรุปผิด"
+fi
 
 # region สิงคโปร์ → ต้องเตือน
 OUT="$(RUN_GCP FAKE_ZONE=asia-southeast1-b)"
