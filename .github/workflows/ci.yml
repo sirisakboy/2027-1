@@ -35,6 +35,9 @@ jobs:
           python3 -m py_compile tools/proxy-gui/arena_proxy_core.py \
                                  tools/proxy-gui/arena_proxy_gui.py
 
+      - name: ตรวจ syntax Kotlin (Android — ไม่ต้องมี SDK)
+        run: python3 tools/check-kotlin.py android/arena-proxy-wifi
+
       - name: สภาพแวดล้อม Python
         run: |
           python3 -V

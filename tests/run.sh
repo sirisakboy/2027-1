@@ -983,6 +983,102 @@ OUT="$(HOME="$AH" python3 "$AH/.config/arena-proxy/restore.py" --reason boot 2>&
 [[ $OUT == *"คืนค่าเดิม"* ]] && pass "restore.py รันได้จริง (จำลองตอนบูต)" \
   || fail "restore.py รันไม่ได้" "$OUT"
 
+
+group "Android — Arena Proxy Wifi (เครื่องลูก)"
+# ──────────────────────────────────────────────────────────────────────────────
+AND="$ROOT/android/arena-proxy-wifi"
+PR="$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyRules.kt"
+[[ -d $AND ]] && pass "มีโปรเจกต์ android/arena-proxy-wifi" || fail "ไม่มีโปรเจกต์ Android"
+
+# ชื่อและแพ็กเกจตามที่ผู้ใช้กำหนด
+grep -q 'Arena Proxy Wifi' "$AND/app/src/main/res/values/strings.xml" \
+  && pass "ชื่อแอป = Arena Proxy Wifi" || fail "ชื่อแอปไม่ถูก"
+grep -q 'namespace = "com.motorboy.studio.arenaproxywifi"' "$AND/app/build.gradle.kts" \
+  && pass "namespace อยู่ในเครือ com.motorboy.studio" || fail "namespace ผิด"
+grep -q 'applicationId = "com.motorboy.studio.arenaproxywifi"' "$AND/app/build.gradle.kts" \
+  && pass "applicationId ถูก" || fail "applicationId ผิด"
+# AGP 8 ใช้ namespace ใน build.gradle แทน package= ใน manifest (ถ้าใส่จะ error)
+if grep -q 'package=' "$AND/app/src/main/AndroidManifest.xml"; then
+  fail "manifest มี package= (AGP 8 ไม่รับ — ให้ใช้ namespace)"
+else
+  pass "manifest ไม่มี package= (ถูกต้องสำหรับ AGP 8)"
+fi
+
+# Kotlin syntax check (ไม่ต้องมี JDK)
+if python3 "$ROOT/tools/check-kotlin.py" "$AND" >"$WORK/kt.log" 2>&1; then
+  pass "Kotlin syntax ผ่าน ($(grep -c '^✔' "$WORK/kt.log") ไฟล์)"
+else
+  fail "Kotlin syntax ไม่ผ่าน" "$(tail -5 "$WORK/kt.log")"
+fi
+
+# ⭐ กฎต้องตรงกับฝั่งเดสก์ท็อป — ตรวจด้วย Python เทียบ proxy_bypass จริง
+KT_OUT=$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root / "tools/proxy-gui"))
+import arena_proxy_core as core
+kt = (root / "android/arena-proxy-wifi/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyRules.kt").read_text(encoding="utf-8")
+
+# 1) no_proxy ต้องเหมือนกันทุกตัว
+kt_ips = set(re.findall(r'"(\d+\.\d+\.\d+\.\d+)"', kt.split("DEFAULT_NO_PROXY")[1].split("]")[0]))
+py_ips = {x for x in core.DEFAULT_NO_PROXY if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", x)}
+missing = py_ips - kt_ips
+assert not missing, f"Android ขาด no_proxy: {missing}"
+
+# 2) http_proxy ต้องเป็น http:// และ socks5 ไป all_proxy (ทั้งสองฝั่ง)
+st_http = core.ProxyState(host="1.2.3.4", port=8080, kind="http", enabled=True)
+env = core.build_env_vars(st_http)
+assert env["http_proxy"].startswith("http://"), env["http_proxy"]
+st_socks = core.ProxyState(host="1.2.3.4", port=1080, kind="socks5", enabled=True)
+env2 = core.build_env_vars(st_socks)
+assert "http_proxy" not in env2, "Python ยังใส่ socks ใน http_proxy"
+assert env2["all_proxy"].startswith("socks5h://"), env2["all_proxy"]
+
+# 3) Kotlin ต้องไม่มี CIDR ในค่าเริ่มต้น
+assert "/8" not in kt.split("DEFAULT_NO_PROXY")[1].split("]")[0], "มี CIDR ใน Android"
+
+# 4) มี URL scheme ถูกต้องใน Kotlin
+assert 'socks5h' in kt and '"http"' in kt
+print("CROSS_OK")
+PYEOF
+)
+[[ $KT_OUT == *"CROSS_OK"* ]] && pass "กฎ Android ตรงกับ Python core (no_proxy/http_proxy/socks5)" \
+  || fail "กฎสองฝั่งไม่ตรงกัน" "$KT_OUT"
+
+# ต้องบอกผู้ใช้ตรง ๆ ว่า Android ตั้ง proxy เองไม่ได้ (ไม่โกหก)
+grep -q "ไม่มี API สาธารณะ\|API ถูกถอด\|ไม่ให้แอปตั้ง proxy" \
+  "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/WifiProxy.kt" \
+  && pass "เอกสารในโค้ดบอกข้อจำกัด Android ตรง ๆ" || fail "ไม่บอกข้อจำกัด Android"
+grep -q "ACTION_WIFI_SETTINGS" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "เปิดหน้า Wi-Fi settings ได้" || fail "ไม่มีปุ่มเปิด settings"
+
+# มี probe (ต้องตรวจว่ามีอะไรฟังจริงก่อน Apply)
+grep -q "fun probe(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyProbe.kt" \
+  && pass "มี probe ตรวจ proxy ก่อนใช้" || fail "ไม่มี probe"
+grep -q "fun scan(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyProbe.kt" \
+  && pass "มีสแกนหาพอร์ต (ช่วยผู้ใช้ที่จำพอร์ตผิด)" || fail "ไม่มี scan"
+
+# unit tests ของ Kotlin ต้องมีจริงและครอบกฎสำคัญ
+TST="$AND/app/src/test/java/com/motorboy/studio/arenaproxywifi/ProxyRulesTest.kt"
+[[ -f $TST ]] && pass "มี unit test ฝั่ง Android" || fail "ไม่มี unit test"
+N=$(grep -c "@Test" "$TST" 2>/dev/null || echo 0)
+[[ $N -ge 20 ]] && pass "unit test ครอบคลุม ($N เคส)" || fail "unit test น้อยเกิน ($N)"
+for k in "socks5 ต้องไม่อยู่ใน http_proxy" "ค่าเริ่มต้นไม่มี CIDR" "PAC" "intToIp"; do
+  grep -q "$k" "$TST" && pass "มีเทสต์: $k" || fail "ขาดเทสต์: $k"
+done
+
+# CI ต้อง build APK ได้
+grep -q "assembleDebug" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI build APK (assembleDebug)" || fail "CI ไม่ได้ build APK"
+grep -q "upload-artifact" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI อัปโหลด APK เป็น artifact" || fail "CI ไม่อัปโหลด APK"
+grep -q "testDebugUnitTest" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI รัน unit test" || fail "CI ไม่รัน unit test"
+
+# ต้องไม่ commit keystore / apk
+grep -qE '^\*\.keystore|^\*\.apk' "$AND/.gitignore" \
+  && pass "gitignore กัน keystore/apk" || fail "ไม่กัน keystore/apk"
+
 group "probe.sh — ตรวจ config ฝั่ง client"
 [[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"
 grep -q 'cmd_probe()' "$ROOT/lib/probe.sh" && pass "มี cmd_probe()" || fail "ไม่มี cmd_probe()"
