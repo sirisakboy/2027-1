@@ -72,23 +72,19 @@ else
 fi
 
 # ── 3) Boot disk type — กับดักข้อ 2 ──
-# metadata ระบุ type เป็นตัวเลข: 0=standard, 1=ssd, 2=balanced, 3=standard?, 4=?
-DT="$(md "instance/attributes/")"   # ไม่มี — ใช้ lsblk + device model แทน
-BOOT="$(lsblk -dno NAME,TYPE,SIZE 2>/dev/null | awk '$2=="disk"{print $1; exit}')"
+# ⚠️ ตรวจจากในเครื่อง "ไม่ได้" — persistent disk ทุกชนิดบน GCE รายงาน
+# rotational=0 เหมือนกันหมด (ทั้ง standard/balanced/ssd) เพราะเป็น virtual disk
+# บนเครื่อง physical ที่รันอยู่ (runner/local) ก็ได้ 0 ถ้าเป็น SSD
+# → เดิมนับเป็น issue ทำให้สรุปผิดว่า "ไม่ฟรี" ทั้งที่ดิสก์อาจ standard
+#   (เจอจริง: GitHub runner เป็น SSD → rotational=0 → issues=1 → สรุปผิด)
+# ตอนนี้แค่ "เตือนให้ไปดูที่ Console" ไม่นับเป็น issue
+BOOT="$(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1; exit}')"
 if [[ -n $BOOT ]]; then
-  # persistent-disk vs local-ssd แยกได้จาก rotational/model
-  MODEL="$(cat "/sys/block/$BOOT/device/model" 2>/dev/null || echo "")"
-  ROT="$(cat "/sys/block/$BOOT/queue/rotational" 2>/dev/null || echo "?")"
-  if [[ $ROT == 1 ]]; then
-    ok "Boot disk ($BOOT): ดูเหมือน standard PD (rotational=1)"
-  elif [[ $ROT == 0 ]]; then
-    warn "Boot disk ($BOOT): rotational=0 — อาจเป็น balanced หรือ SSD (คิดเงิน)"
-    info "ตรวจชัดเจน: ไปที่ Console → Compute Engine → Disks → ดูคอลัมน์ Type"
-    info "ต้องเป็น 'Standard persistent disk' (Balanced ≈ \$0.10/GB/เดือน)"
-    issues=$((issues + 1))
-  fi
+  info "Boot disk: $BOOT — ตรวจชนิดที่ Console → Compute Engine → Disks → Type"
+  info "ต้องเป็น 'Standard persistent disk' (Balanced ≈ \$0.10/GB/เดือน)"
+else
+  info "ตรวจ disk type: Console → Compute Engine → Disks → Type"
 fi
-info "ตรวจ disk type ที่ชัดเจน: Console → Compute Engine → Disks → Type"
 
 # ── 4) External IP — กับดักข้อ 3 (ทุกคนพลาด) ──
 EXT="$(md "instance/network-interfaces/0/access-configs/0/external-ip")"
