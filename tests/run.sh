@@ -802,8 +802,14 @@ grep -q "fix_cmd()" "$SH" && pass "มี --fix" || fail "ไม่มี --fix"
 _mk; : > "$DG/.cache/fontconfig/broken-le64.cache-1"
 OUT="$(HOME="$DG" bash "$SH" --fix --yes 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
 [[ $OUT == *"ล้างแคชฟอนต์"* ]] && pass "--fix ล้างแคชที่เสีย" || fail "--fix ไม่ล้างแคช: $OUT"
-[[ ! -d $DG/.cache/fontconfig ]] || [[ -z "$(find "$DG/.cache/fontconfig" -type f 2>/dev/null)" ]] \
-  && pass "--fix ลบไฟล์เสียจริง" || fail "--fix ไม่ได้ลบไฟล์"
+# ไฟล์ 0 ไบต์ต้องหายไป — ถ้าเครื่องมี fc-cache จริง แคชใหม่จะถูกสร้าง (ถูกต้อง)
+if [[ -d $DG/.cache/fontconfig ]] && [[ -n "$(find "$DG/.cache/fontconfig" -type f -size 0 2>/dev/null)" ]]; then
+  fail "--fix ไม่ได้ลบไฟล์ 0 ไบต์"
+elif [[ -d $DG/.cache/fontconfig ]] && [[ -n "$(find "$DG/.cache/fontconfig" -type f 2>/dev/null)" ]]; then
+  pass "--fix ลบแคชเสียแล้วสร้างใหม่ (มี fc-cache ในเครื่องนี้)"
+else
+  pass "--fix ลบแคชที่เสียทิ้ง"
+fi
 
 # --fix ต้องปลด proxy ที่ค้างเมื่อสั่ง --yes
 _mk; printf '{"host":"127.0.0.1","port":9,"kind":"http","enabled":true}\n' \
