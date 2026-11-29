@@ -769,6 +769,7 @@ OUT="$(bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
 FB="$WORK/fakebin"; mkdir -p "$FB"
 cat > "$FB/curl" <<'FEOF'
 #!/usr/bin/env bash
+# curl ปลอมสำหรับเทสต์: ตอบ metadata ของ GCP เท่านั้น
 url="${@: -1}"
 case "$url" in
   */instance/id) echo "1234567890" ;;
@@ -781,19 +782,31 @@ esac
 FEOF
 chmod +x "$FB/curl"
 
-RUN_GCP() { PATH="$FB:/usr/bin:/bin" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+# ⚠️ ต้องใช้ PATH ที่มีแต่ curl ปลอมของเรา — ถ้ามี curl จริงปนอยู่
+# บน CI runner (ซึ่งเป็น VM ของ Azure) 169.254.169.254 จะตอบจริง
+# ทำให้ผลเทสต์ไม่แน่นอน (พังบน CI แต่ผ่านบนเครื่อง local)
+RUN_GCP() {
+  # PATH: curl ปลอมก่อน แล้วค่อยเครื่องมือระบบ (ไม่รวม /usr/local/bin ของ CI)
+  env "$@" PATH="$FB:/usr/bin:/bin" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
+}
+# ยืนยันว่าถูกเรียก curl ปลอมจริง ไม่ใช่ curl ของ CI runner
+# (runner ของ GitHub เป็น VM ที่ 169.254.169.254 ตอบได้ → ผลไม่แน่นอน)
+_GOT="$(PATH="$FB:/usr/bin:/bin" command -v curl)"
+[[ $_GOT == "$FB/curl" ]] && pass "เทสต์ใช้ curl ปลอม (ไม่ใช่ของ CI runner)" \
+  || fail "เทสต์ใช้ curl ผิดตัว" "$_GOT"
+
 OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
 [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
 # region สิงคโปร์ → ต้องเตือน
-OUT="$(PATH="$FB:/usr/bin:/bin" FAKE_ZONE=asia-southeast1-b bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+OUT="$(RUN_GCP FAKE_ZONE=asia-southeast1-b)"
 [[ $OUT == *"asia-southeast1 — ไม่อยู่ใน free tier"* ]] && pass "จับ region สิงคโปร์ได้" || fail "ไม่จับ region ผิด"
 [[ $OUT == *"ถูกเก็บเงิน"* ]] && pass "บอกว่าโดนเก็บเงิน" || fail "ไม่บอกว่าโดนเก็บเงิน"
 
 # machine type ใหญ่ → ต้องเตือน
-OUT="$(PATH="$FB:/usr/bin:/bin" FAKE_MT=e2-small bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+OUT="$(RUN_GCP FAKE_MT=e2-small)"
 [[ $OUT == *"e2-small — ฟรีเฉพาะ e2-micro"* ]] && pass "จับ e2-small ได้" || fail "ไม่จับ e2-small"
 
 # ต้องเตือนค่า IP เสมอ (ทุกกรณี)
