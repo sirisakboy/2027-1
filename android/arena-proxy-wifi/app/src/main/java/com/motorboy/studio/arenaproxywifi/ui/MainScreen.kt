@@ -69,7 +69,7 @@ fun MainScreen() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // ── สถานะเครื่องนี้ ──
-            Card(Colors = card) {
+            CardSection(background = card) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("สถานะ", fontWeight = FontWeight.Bold, color = Color.White)
                     Text(
@@ -90,7 +90,7 @@ fun MainScreen() {
             }
 
             // ── ค่าที่ต้องกรอก ──
-            Card(Colors = card) {
+            CardSection(background = card) {
                 Text("ค่าของ proxy", fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.height(8.dp))
 
@@ -177,7 +177,7 @@ fun MainScreen() {
             }
 
             // ── วิธีตั้งค่า (หัวใจของแอป) ──
-            Card(Colors = card) {
+            CardSection(background = card) {
                 Text("ตั้งค่า Wi-Fi ของเครื่องนี้", fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -228,7 +228,7 @@ fun MainScreen() {
             }
 
             // ── โหมดเครื่องแม่ (ทำ proxy ให้เครื่องอื่น) ──
-            Card(Colors = card) {
+            CardSection(background = card) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("เครื่องนี้เป็น proxy ให้เครื่องอื่น", fontWeight = FontWeight.Bold, color = Color.White)
@@ -249,7 +249,7 @@ fun MainScreen() {
             }
 
             // ── log ──
-            Card(Colors = Color(0xFF0B100E)) {
+            CardSection(background = Color(0xFF0B100E)) {
                 Text("บันทึก", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
                 Spacer(Modifier.height(4.dp))
                 if (s.log.isEmpty()) Text("—", color = dim, fontSize = 12.sp)
@@ -273,9 +273,9 @@ fun MainScreen() {
 }
 
 @Composable
-private fun Card(Colors: Color, content: @Composable ColumnScope.() -> Unit) {
+private fun CardSection(background: Color, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        color = Colors,
+        color = background,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {

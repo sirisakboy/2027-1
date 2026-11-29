@@ -81,6 +81,9 @@ def check_file(p: pathlib.Path) -> list[str]:
         errs.append("ไม่มี package")
     elif not re.search(r"^package\s+com\.motorboy\.studio\.arenaproxywifi", raw, re.M):
         errs.append("package ไม่ได้อยู่ใน com.motorboy.studio.arenaproxywifi")
+    # ห้ามตัวอักษรซ้ำแบบ "Colors = card" ในชื่อพารามิเตอร์ (style)
+    if re.search(r"Card\(Colors =", raw):
+        errs.append("ใช้ชื่อพารามิเตอร์ Colors ควรเป็น color/surface")
     if re.search(r"\bTODO\(|FIXME", raw):
         errs.append("มี TODO/FIXME ค้าง")
     if not code.strip().endswith("}"):

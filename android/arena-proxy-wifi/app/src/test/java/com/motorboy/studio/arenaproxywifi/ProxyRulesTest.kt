@@ -167,6 +167,31 @@ class ProxyRulesTest {
         )
     }
 
+    // ── buildEnv ของ socks5 ต้องมีทั้งตัวพิมพ์เล็ก/ใหญ่ ──
+    @Test fun `socks5 ตั้ง all_proxy ทั้ง 2 ตัวพิมพ์`() {
+        val env = ProxyRules.buildEnv("1.2.3.4", 1080, "socks5", listOf("x"))
+        assertEquals(env["all_proxy"], env["ALL_PROXY"])
+        assertTrue(env["all_proxy"]!!.startsWith("socks5h://"))
+    }
+
+    @Test fun `buildEnv ไม่ทิ้ง no_proxy ว่างให้เป็น null`() {
+        val env = ProxyRules.buildEnv("1.2.3.4", 80, "http", emptyList())
+        assertEquals("", env["no_proxy"])
+        assertEquals("", env["NO_PROXY"])
+    }
+
+    // ── validate ต้องไม่ระเบิดกับค่าประหลาด ──
+    @Test fun `host ที่มีอักขระพิเศษ ต้องไม่ผ่าน`() {
+        listOf("1.2.3.4;rm -rf /", "a b", "1.2.3.4|x").forEach {
+            assertTrue("ควรไม่ผ่าน: $it", ProxyRules.validate(it, "80", "http").isNotEmpty())
+        }
+    }
+
+    @Test fun `port ติดลบและมีช่องว่าง`() {
+        assertTrue(ProxyRules.validate("1.2.3.4", "-1", "http").isNotEmpty())
+        assertTrue(ProxyRules.validate("1.2.3.4", " 8080 ", "http").isEmpty()) // trim ได้
+    }
+
     // ── เกตเวย์ที่รู้จัก ──
     @Test fun `รู้จักเกตเวย์มือถือ`() {
         assertTrue(ProxyRules.isKnownGateway("192.168.43.1"))
