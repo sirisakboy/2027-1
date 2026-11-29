@@ -747,6 +747,58 @@ grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร
 
 
 
+
+group "GCP free tier — เอกสาร + ตัวตรวจ"
+# ──────────────────────────────────────────────────────────────────────────────
+G="$ROOT/tools/gcp-free-check.sh"
+[[ -x $G ]] && pass "มี tools/gcp-free-check.sh (รันได้)" || fail "ไม่มี gcp-free-check.sh"
+DOC="$ROOT/docs/11-gcp-freetier.md"
+[[ -f $DOC ]] && pass "มี docs/11-gcp-freetier.md" || fail "ไม่มีเอกสาร GCP"
+
+# เอกสารต้องเตือนเรื่องที่คนพลาดจริง (ถ้าลบเตือนออก = ผู้ใช้เสียเงิน)
+for k in "us-central1" "e2-micro" "Standard persistent disk" "External IPv4" "\$0.005" "budget"; do
+  grep -qF "$k" "$DOC" && pass "เอกสารเตือน: $k" || fail "เอกสารไม่เตือนเรื่อง: $k"
+done
+grep -q "asia-southeast1" "$DOC" && pass "เตือนว่า Singapore ไม่อยู่ในฟรี" || fail "ไม่เตือน region เอเชีย"
+
+# ตัวตรวจ: นอก GCP ต้องบอกให้ชัด ไม่ crash
+OUT="$(bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ไม่ได้รันบน Google Cloud"* ]] && pass "นอก GCP → บอกให้ชัด" || fail "นอก GCP ไม่บอก"
+
+# จำลอง metadata ของ GCP
+FB="$WORK/fakebin"; mkdir -p "$FB"
+cat > "$FB/curl" <<'FEOF'
+#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  */instance/id) echo "1234567890" ;;
+  */instance/zone) echo "projects/1/zones/${FAKE_ZONE:-us-central1-a}" ;;
+  */instance/machine-type) echo "projects/1/machineTypes/${FAKE_MT:-e2-micro}" ;;
+  */access-configs/0/external-ip) echo "34.1.2.3" ;;
+  */network-interfaces/0/ip) echo "10.128.0.2" ;;
+  *) echo "" ;;
+esac
+FEOF
+chmod +x "$FB/curl"
+
+RUN_GCP() { PATH="$FB:/usr/bin:/bin" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+OUT="$(RUN_GCP)"
+[[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
+[[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
+[[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
+
+# region สิงคโปร์ → ต้องเตือน
+OUT="$(PATH="$FB:/usr/bin:/bin" FAKE_ZONE=asia-southeast1-b bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"asia-southeast1 — ไม่อยู่ใน free tier"* ]] && pass "จับ region สิงคโปร์ได้" || fail "ไม่จับ region ผิด"
+[[ $OUT == *"ถูกเก็บเงิน"* ]] && pass "บอกว่าโดนเก็บเงิน" || fail "ไม่บอกว่าโดนเก็บเงิน"
+
+# machine type ใหญ่ → ต้องเตือน
+OUT="$(PATH="$FB:/usr/bin:/bin" FAKE_MT=e2-small bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"e2-small — ฟรีเฉพาะ e2-micro"* ]] && pass "จับ e2-small ได้" || fail "ไม่จับ e2-small"
+
+# ต้องเตือนค่า IP เสมอ (ทุกกรณี)
+[[ $OUT == *"3.65"* || $OUT == *"0.005"* ]] && pass "เตือนค่า external IP" || fail "ไม่เตือนค่า IP"
+
 group "doctor — ต้องไม่เตือนหลอก + --fix ต้องซ่อมได้"
 # ──────────────────────────────────────────────────────────────────────────────
 SH="$ROOT/tools/proxy-gui/arena-proxy.sh"
