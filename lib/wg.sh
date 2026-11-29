@@ -96,7 +96,16 @@ wg_apply() {
     return 0
   fi
 
-  if ! svc_active "wg-quick@$WG_IF"; then
+  local st
+  svc_active "wg-quick@$WG_IF"
+  st=$?
+  if ((st == 2)); then
+    # ตรวจไม่ได้ (ไม่มี systemd/สิทธิ์ไม่พอ) → เดินหน้าต่อแบบไม่ฟันธง
+    if ((changed == 1)); then
+      wg syncconf "$WG_IF" <(wg-quick strip "$WG_IF") 2>/dev/null ||
+        warn "อัปเดต WireGuard สดไม่ได้ (ตรวจสถานะ service ไม่ได้ในสภาพแวดล้อมนี้)"
+    fi
+  elif ((st == 1)); then
     systemctl enable "wg-quick@$WG_IF" >/dev/null 2>&1 || true
     svc start "wg-quick@$WG_IF"
   elif ((changed == 1)); then
@@ -140,27 +149,56 @@ wg_status_summary() {
   fi
 }
 
+# DNS ที่จะใส่ใน config ฝั่ง client
+#  - ถ้า dnsmasq ทำงาน: ใช้ 10.8.0.1 (ได้ ad-block + ไม่รั่ว)
+#  - ถ้าไม่ได้: **ห้าม**ชี้ไป 10.8.0.1 (จะ timeout ทุกคำถาม) → ใช้ upstream สาธารณะแทน
+#    นี่คือสาเหตุที่พบบ่อยของ "ต่อ VPN ติดแต่เปิดเว็บไม่ได้ / บอกว่าเป็น DNS"
+wg_client_dns() {
+  # หลัก: ถ้าเปิด DNS ในอุโมงค์ ให้ client ชี้ DNS นั้นเป็นตัวหลักเสมอ
+  # เหตุผล: config ที่แจกไปถูกใช้ไปอีกนาน — ถ้าตอนสร้าง dnsmasq บังเอิญล่มแล้วเรา
+  #         "ลดชั้น" ไปใช้ DNS สาธารณะ permanently client จะไม่ได้ DNS ผ่านอุโมงค์เลย
+  #         (DNS สาธารณะอาจถูกบล็อกในเน็ตที่เราต้องการหลบ)
+  # ตัวสำรองอยู่ใน DNS = …, <fallback> แล้ว จึงปลอดภัยทั้งสองทาง
+  if is_true "$AVPN_DNS_ENABLED"; then
+    # เตือนเท่านั้น ไม่เปลี่ยนค่าใน config
+    if declare -F dns_status >/dev/null 2>&1; then
+      [[ "$(dns_status 2>/dev/null)" == up ]] ||
+        warn "dnsmasq ในอุโมงค์ยังไม่พร้อม — config ยังชี้ $AVPN_CLIENT_DNS (มีตัวสำรองให้แล้ว)"
+    fi
+    printf '%s' "$AVPN_CLIENT_DNS"
+    return 0
+  fi
+  printf '%s' "$(printf '%s' "$AVPN_DNS_UPSTREAMS" | awk '{print $1}')"
+}
+
 # คอนฟิกฝั่งอุปกรณ์ (ไฟล์เดียวจบ + inline คีย์)
 wg_render_client() {
-  local name=$1 ip=$2 priv=$3 endpoint dns_line=""
+  local name=$1 ip=$2 priv=$3 endpoint dns fallback
   endpoint="$(public_host 2>/dev/null || echo "SERVER-IP")"
-  if is_true "$AVPN_DNS_ENABLED"; then
-    dns_line="DNS = ${AVPN_CLIENT_DNS}"
-  else
-    dns_line="DNS = $(printf '%s' "$AVPN_DNS_UPSTREAMS" | awk '{print $1}')"
-  fi
+  dns="$(wg_client_dns)"
+  fallback="$(printf '%s' "$AVPN_DNS_UPSTREAMS" | awk '{print $2}')"
+  [[ -n $fallback && $fallback != "$dns" ]] || fallback="1.1.1.1"
+
   cat <<EOF
 # Arena VPN — อุปกรณ์: ${name}
 # ใช้กับแอป WireGuard (Windows/macOS/iOS/Android) หรือ wg-quick (Termux/Linux)
+#
+# ถ้า "ต่อติดแต่เปิดเว็บไม่ได้" ให้ตรวจ 2 อย่างนี้ก่อน:
+#   1) DNS ด้านล่างต้องตอบได้:  nslookup example.com ${dns%%,*}
+#   2) MTU ด้านล่างต้องไม่ใหญ่เกินเส้นทาง: ลดลงทีละ 20 (1420→1400→1380)
 [Interface]
 PrivateKey = ${priv}
 Address = ${ip}/32
-${dns_line}
+# DNS หลัก = dnsmasq ในอุโมงค์ (ถ้าไม่ทำงานสคริปต์จะใส่ DNS สาธารณะให้แทน)
+DNS = ${dns}, ${fallback}
+# MTU: 1420 เหมาะกับสายปกติ · PPPoE 1412 · GCP 1360 · 4G/5G บางค่าย 1280
+# ถ้า "โหลดไฟล์ใหญ่แล้วขาดกลางทาง ต้องกดโหลดต่อ": ค่าต่ำลงคือคำตอบ (−20 ทีละขั้น)
 MTU = ${AVPN_MTU}
 
 [Peer]
 PublicKey = $(wg_server_pub)
 Endpoint = ${endpoint}:${AVPN_WG_PORT}
+# 0.0.0.0/0 = ส่งทุกอย่างผ่าน VPN · เพิ่ม ::/0 เฉพาะเมื่อเปิด IPv6 ในอุโมงค์
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF

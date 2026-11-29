@@ -45,6 +45,10 @@ C_ON = "#3ddc97"
 C_OFF = "#ff5c7a"
 C_WARN = "#ffcc66"
 C_ENTRY = "#0e1015"
+C_BTN = "#232936"        # พื้นปุ่มปกติ
+C_BTN_HOVER = "#2d3546"  # พื้นปุ่มตอนชี้
+C_BTN_ACTIVE = "#1a1f29" # พื้นปุ่มตอนกด
+C_BTN_TEXT = "#e6e6e6"
 
 
 class ArenaProxyApp:
@@ -88,8 +92,32 @@ class ArenaProxyApp:
             st.configure("Dim.TLabel", background=C_BG, foreground=C_DIM, font=("DejaVu Sans", 9))
             st.configure("P.TLabel", background=C_PANEL, foreground=C_FG, font=("DejaVu Sans", 10))
             st.configure("PDim.TLabel", background=C_PANEL, foreground=C_DIM, font=("DejaVu Sans", 9))
-            st.configure("A.TButton", font=("DejaVu Sans", 10, "bold"), padding=(14, 9))
-            st.configure("Big.TButton", font=("DejaVu Sans", 11, "bold"), padding=(18, 11))
+            # ── ปุ่ม: theme "clam" ไม่ยอมใช้ background จาก configure() ──
+            #    ถ้าตั้งแต่ font/padding จะได้พื้นเทาขาว default ของ clam (ปุ่มขาวในภาพหน้าจอ)
+            #    ต้องกำหนดทุกสถานะผ่าน map() ด้วย ไม่งั้น hover/กดจะกลับไปเป็นสีขาว
+            for name, fnt, pad in (
+                ("A.TButton", ("DejaVu Sans", 10, "bold"), (14, 9)),
+                ("Big.TButton", ("DejaVu Sans", 11, "bold"), (18, 11)),
+            ):
+                st.configure(
+                    name,
+                    font=fnt,
+                    padding=pad,
+                    background=C_BTN,
+                    foreground=C_BTN_TEXT,
+                    bordercolor="#3a4356",
+                    darkcolor=C_BTN,
+                    lightcolor=C_BTN,
+                    focuscolor=C_ACCENT,
+                    relief="flat",
+                )
+                st.map(
+                    name,
+                    background=[("pressed", C_BTN_ACTIVE), ("active", C_BTN_HOVER),
+                                ("disabled", C_PANEL), ("!disabled", C_BTN)],
+                    foreground=[("disabled", C_DIM), ("!disabled", C_BTN_TEXT)],
+                    bordercolor=[("focus", C_ACCENT), ("!focus", "#3a4356")],
+                )
             st.configure("A.TCheckbutton", background=C_PANEL, foreground=C_FG,
                          font=("DejaVu Sans", 10), selectcolor=C_ENTRY)
             st.configure("A.TEntry", fieldbackground=C_ENTRY, foreground=C_FG,
@@ -161,16 +189,14 @@ class ArenaProxyApp:
         bar = ttk.Frame(self.root, style="A.TFrame", padding=(22, 14, 22, 0))
         bar.pack(fill="x")
 
-        self.apply_btn = ttk.Button(bar, text="  Apply  ", style="Big.TButton", command=self.on_apply)
+        # ใช้ tk.Button (ไม่ใช่ ttk) เพราะ ttk+clam ไม่รับสีพื้นบน Tk จริง → ปุ่มขาวโพลน
+        self.apply_btn = self._mk_button(bar, "Apply", self.on_apply, big=True)
         self.apply_btn.pack(side="left")
-
-        self.off_btn = ttk.Button(bar, text="  ปิด (OFF)  ", style="A.TButton", command=self.on_off)
+        self.off_btn = self._mk_button(bar, "ปิด (OFF)", self.on_off)
         self.off_btn.pack(side="left", padx=(10, 0))
-
-        self.sync_btn = ttk.Button(bar, text="  Sync from Firefox  ", style="A.TButton", command=self.on_sync)
+        self.sync_btn = self._mk_button(bar, "Sync from Firefox", self.on_sync)
         self.sync_btn.pack(side="left", padx=(10, 0))
-
-        self.test_btn = ttk.Button(bar, text="  ทดสอบ  ", style="A.TButton", command=self.on_test)
+        self.test_btn = self._mk_button(bar, "ทดสอบ", self.on_test)
         self.test_btn.pack(side="left", padx=(10, 0))
 
         # สวิตช์ ON/OFF
@@ -183,6 +209,21 @@ class ArenaProxyApp:
             font=("DejaVu Sans", 12, "bold"), cursor="hand2", command=self.on_toggle,
         )
         self.toggle.pack(side="left")
+
+    def _mk_button(self, parent, text: str, cmd, big: bool = False) -> tk.Button:
+        """ปุ่มสีตามธีม — ใช้ tk.Button เพื่อให้สีพื้น/ขอบ/ตัวอักษรตรงตามที่ออกแบบบน Tk จริง"""
+        font = ("DejaVu Sans", 11, "bold") if big else ("DejaVu Sans", 10, "bold")
+        return tk.Button(
+            parent, text=text, command=cmd,
+            bg=C_ACCENT if big else C_BTN,
+            fg="#0b0d11" if big else C_BTN_TEXT,
+            activebackground="#34c488" if big else C_BTN_HOVER,
+            activeforeground="#0b0d11" if big else C_BTN_TEXT,
+            disabledforeground=C_DIM,
+            relief="flat", bd=0, highlightthickness=0,
+            font=font, cursor="hand2",
+            padx=20 if big else 14, pady=10 if big else 8,
+        )
 
     def _build_log(self):
         wrap = ttk.Frame(self.root, style="A.TFrame", padding=(22, 14, 22, 0))
@@ -214,8 +255,10 @@ class ArenaProxyApp:
             style="Dim.TLabel",
         )
         self.hint_lbl.pack(side="left")
-        ttk.Button(f, text="คู่มือ", style="A.TButton",
-                   command=lambda: webbrowser.open("https://github.com/sirisakboy/2027-1#readme")).pack(side="right")
+        self._mk_button(
+            f, "คู่มือ",
+            lambda: webbrowser.open("https://github.com/sirisakboy/2027-1#readme"),
+        ).pack(side="right")
 
     # ─────────────────────────────── helpers ──
     def log(self, level: str, msg: str) -> None:
@@ -393,7 +436,12 @@ class ArenaProxyApp:
         self.log("err", last_err or "ไม่พบค่าที่ใช้ได้ใน Firefox")
 
     def on_test(self) -> None:
-        """ทดสอบว่าปลายทางตอบจริง — ผ่าน proxy ที่กรอกไว้"""
+        """ทดสอบว่าปลายทางตอบจริง — ผ่าน proxy ที่กรอกไว้
+
+        หมายเหตุสำคัญ: ปุ่มนี้ทดสอบ "ตัว proxy server" (เช่น v2ray/xray/tor ที่ฟังอยู่บน
+        IP:Port นั้น) ไม่ได้ทดสอบว่าเครื่องนี้ต่อ VPN ได้หรือไม่
+        ถ้าไม่ได้เปิดโปรแกรม proxy ไว้ ก็จะได้ Connection refused ซึ่งเป็นเรื่องปกติ
+        """
         st = self.read_form()
         errs = st.validate()
         if errs:
@@ -401,17 +449,39 @@ class ArenaProxyApp:
                 self.log("err", e)
             return
         self.log("head", f"ทดสอบ {st.url()}")
+        # บอกให้ชัดทุกครั้ง — ผู้ใช้สับสนว่า "ทำไมทดสอบไม่ผ่านแต่ Firefox ใช้ได้"
+        self.log("info", "ปุ่มนี้ทดสอบตัว proxy server (v2ray/xray/tor) ไม่ใช่ตัว VPN")
+        self.log("info", "ถ้าใช้ VPN อย่างเดียว ไม่ต้องกดปุ่มนี้ — ดูที่ ON/OFF ด้านขวา")
+
+        # ตรวจเร็ว ๆ ว่าในเครื่องมีอะไรฟังพอร์ตนี้อยู่ไหม (localhost เท่านั้น)
+        listening = self._port_listening(st.host, int(st.port))
+        if listening is False:
+            self.log("warn", f"ไม่มีโปรแกรมไหนฟังพอร์ต {st.host}:{st.port} อยู่ในเครื่องนี้")
+            self.log("info", "เปิด v2ray/xray/tor ก่อน แล้วกดทดสอบอีกครั้ง (หรือแก้ Port ให้ตรง)")
         self._set_busy(True)
 
         def work():
+            import socket
             try:
-                import socket
                 sock = socket.create_connection((st.host, int(st.port)), timeout=6)
                 sock.close()
-                self.log("ok", f"เชื่อมต่อ TCP {st.host}:{st.port} ได้")
-            except Exception as e:  # noqa: BLE001
-                self.log("err", f"เชื่อมต่อไม่ได้: {e}")
-                self.log("info", "ตรวจว่า proxy/VPN ทำงานอยู่ และ IP/Port ถูก")
+                self.log("ok", f"เชื่อมต่อ TCP {st.host}:{st.port} ได้ — มี proxy ฟังอยู่จริง")
+            except ConnectionRefusedError:
+                self.log("err", f"เชื่อมต่อไม่ได้ — {st.host}:{st.port} ปฏิเสธการเชื่อมต่อ (Connection refused)")
+                self.log("info", "ความหมาย: ไม่มีโปรแกรมอะไรเปิดรับที่พอร์ตนี้ — ยังไม่ได้รัน proxy")
+                self.log("info", "แก้: เปิดโปรแกรม proxy (v2ray/xray/tor) หรือแก้ Port ให้ตรงกับที่มันฟัง")
+                self.log("info", "ถ้าใช้ VPN อย่างเดียว: ข้ามปุ่มนี้ไป ใช้สวิตช์ ON/OFF แทน")
+                self.root.after(0, lambda: self._set_busy(False))
+                return
+            except socket.timeout:
+                self.log("err", f"ต่อ {st.host}:{st.port} แล้วหมดเวลา (timeout)")
+                self.log("info", "ความหมาย: ปลายทางไม่ตอบ — มักเป็น firewall หรือ proxy เครื่องอื่นไม่เปิด")
+                self.log("info", "ถ้าเป็นเครื่องอื่น: ตรวจว่า proxy ตั้ง listen 0.0.0.0 และ firewall เปิดพอร์ต")
+                self.root.after(0, lambda: self._set_busy(False))
+                return
+            except OSError as e:
+                self.log("err", f"เชื่อมต่อ {st.host}:{st.port} ไม่ได้: {e}")
+                self.log("info", "ตรวจว่า IP/Port ถูก และ proxy ทำงานอยู่")
                 self.root.after(0, lambda: self._set_busy(False))
                 return
             # ลอง HTTP ผ่าน proxy จริง (ถ้ามี curl)
@@ -423,11 +493,33 @@ class ArenaProxyApp:
                 code = (r.stdout or "").strip()
                 if r.returncode == 0 and code.startswith(("2", "3")):
                     self.log("ok", f"ผ่าน proxy ออกเน็ตได้ (HTTP {code})")
+                elif "socks" in st.url() and r.returncode != 0:
+                    self.log("warn", "ต่อ TCP ได้ แต่ curl ผ่าน SOCKS ไม่ได้ — ตรวจชนิด proxy (http/socks5)")
                 else:
                     self.log("warn", f"ต่อ TCP ได้ แต่ HTTP ผ่าน proxy ไม่ผ่าน (curl rc={r.returncode})")
             self.root.after(0, lambda: (self._set_busy(False), self._refresh_status()))
 
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _port_listening(host: str, port: int) -> bool | None:
+        """ตรวจเร็ว ๆ ว่ามีอะไรฟังพอร์ตนี้ในเครื่องไหม
+
+        ใช้การ "ลองต่อ" แบบสั้น ๆ (ไม่ผูกพอร์ต) เพราะใช้ได้ทุกพอร์ตแม้ไม่มีสิทธิ์ root
+        คืน True = มีคนฟัง · False = ไม่มี · None = ตรวจไม่ได้ (เช่นเป็นเครื่องอื่น)
+        """
+        import socket
+        if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            return None
+        probe_host = "::1" if host == "::1" else "127.0.0.1"
+        try:
+            sock = socket.create_connection((probe_host, port), timeout=0.4)
+        except ConnectionRefusedError:
+            return False
+        except OSError:
+            return None
+        sock.close()
+        return True
 
 
 # ─────────────────────────────────────────── main ──

@@ -24,6 +24,8 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/dns.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/failover.sh"
 # shellcheck source=/dev/null
 source "$(dirname -- "${BASH_SOURCE[0]}")/platform.sh"
+# shellcheck source=/dev/null
+source "$(dirname -- "${BASH_SOURCE[0]}")/probe.sh"
 
 DOC_RESULTS=()
 DOC_FAILS=0
@@ -121,20 +123,83 @@ doctor_check_forwarding() {
     rec ok nat "NAT (MASQUERADE) พร้อม" || { rec fail nat "ไม่มีกฎ NAT — client ออกเน็ตไม่ได้"; DOC_ACTION=1; }
 }
 
+# DNS คือสาเหตุอันดับ 1 ของ "ต่อติดแต่ใช้เน็ตไม่ได้" — ต้องตรวจให้ลึกกว่า service
 doctor_check_dns() {
-  if ! is_true "$AVPN_DNS_ENABLED"; then
-    rec warn dns "ปิด DNS ภายในอุโมงค์ (ใช้ DNS สาธารณะ)"; return
+  local st line lvl msg
+  st="$(dns_status 2>/dev/null || echo unknown)"
+  case $st in
+    up) rec ok dns "dnsmasq ตอบได้ (client DNS: $AVPN_CLIENT_DNS)" ;;
+    up-nodns) rec fail dns "dnsmasq รันอยู่แต่ตอบ DNS ไม่ได้ — client จะใช้เน็ตไม่ได้" ;;
+    down)
+      if is_true "$AVPN_DNS_ENABLED"; then
+        rec fail dns "dnsmasq ไม่ทำงาน แต่ client ชี้ DNS=$AVPN_CLIENT_DNS"
+      else
+        rec ok dns "DNS ในอุโมงค์ปิดตามการตั้งค่า"
+      fi
+      ;;
+    disabled) rec ok dns "DNS ในอุโมงค์ปิดตามการตั้งค่า" ;;
+    *) rec warn dns "ตรวจสถานะ DNS ไม่ได้ (ไม่มี systemd/สิทธิ์ไม่พอ) — ไม่ได้แปลว่าปกติ" ;;
+  esac
+  while IFS=$'\t' read -r lvl msg; do
+    [[ -z $lvl ]] && continue
+    case $lvl in
+      ok) rec ok dns-detail "$msg" ;;
+      warn) rec warn dns-detail "$msg" ;;
+      fail) rec fail dns-detail "$msg" ;;
+    esac
+  done < <(dns_findings 2>/dev/null)
+}
+
+# MTU จริง vs MTU ที่ตั้ง — ต้นเหตุ "โหลดเร็วแล้วขาด ต้องกดโหลดต่อ"
+doctor_check_mtu() {
+  local actual want lvl msg
+  want="${AVPN_MTU:-1420}"
+  if ! have ping; then
+    rec warn mtu "ไม่มี ping — วัด MTU จริงไม่ได้ (ติดตั้ง iputils-ping)"
+    return
   fi
-  if systemd_available && svc_active dnsmasq; then
-    if dig +short +time=2 +tries=1 @127.0.0.1 example.com >/dev/null 2>&1; then
-      rec ok dns "dnsmasq ตอบ query ได้"
-    else
-      rec warn dns "dnsmasq ทำงานแต่ทดสอบ query ไม่ได้ (อาจไม่มี dig)"
-    fi
+  actual="$(mtu_discover "$(printf '%s' "$AVPN_DNS_UPSTREAMS" | awk '{print $1}')" 2>/dev/null)"
+  if [[ -z $actual ]]; then
+    rec warn mtu "วัด MTU จริงไม่ได้ (ICMP ถูกบล็อก) — ใช้ค่าเผื่อ 1380"
+  elif ((actual < want)); then
+    rec fail mtu "MTU จริง $actual แต่ตั้ง $want → ไฟล์ใหญ่โหลดขาดกลางทาง"
+    rec warn mtu-fix "แก้: sudo arena-vpn config set AVPN_MTU $actual && sudo arena-vpn apply"
   else
-    rec fail dns "dnsmasq ไม่ทำงาน"
-    DOC_ACTION=1
+    rec ok mtu "MTU $want พอดีกับเส้นทาง (วัดได้ $actual)"
   fi
+  [[ -f /proc/sys/net/ipv4/tcp_mtu_probing ]] &&
+    [[ "$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null)" == 2 ]] &&
+    rec ok mtu-probing "TCP MTU probing เปิดอยู่" ||
+    rec warn mtu-probing "TCP MTU probing ปิด — เปิดด้วย sudo arena-vpn apply"
+}
+
+doctor_check_client_config() {
+  local f line lvl msg
+  local found=0
+  for f in "$AVPN_PEERS_DIR"/*/*.conf; do
+    [[ -f $f ]] || continue
+    found=1
+    if grep -q 'SERVER-IP' "$f" 2>/dev/null; then
+      rec warn client "config ยังมี Endpoint = SERVER-IP ($(basename "$f")) — client ต่อไม่ติด"
+    fi
+    line="$(awk -F'= *' '/^MTU/{print $2; exit}' "$f" 2>/dev/null)"
+    if [[ -n $line ]] && ((line > 1420)); then
+      rec warn client "MTU $line สูงเกินปลอดภัยใน $(basename "$f") — จะเจอ 'บางเว็บค้าง'"
+    fi
+  done
+  ((found)) || rec ok client "ยังไม่มี config client ให้ตรวจ"
+}
+
+doctor_check_platform() {
+  local p
+  p="$(detect_platform)"
+  platform_apply_caps "$p"
+  rec ok "platform" "ตรวจพบแพลตฟอร์ม: $p"
+  local line lvl msg
+  while IFS=$'\t' read -r lvl msg; do
+    [[ -z $lvl ]] && continue
+    rec "$lvl" "platform-$lvl" "$msg"
+  done < <(platform_findings "$p")
 }
 
 doctor_check_disk() {
@@ -167,18 +232,6 @@ doctor_check_ssh() {
   fi
 }
 
-doctor_check_platform() {
-  local p
-  p="$(detect_platform)"
-  platform_apply_caps "$p"
-  rec ok "platform" "ตรวจพบแพลตฟอร์ม: $p"
-  local line lvl msg
-  while IFS=$'\t' read -r lvl msg; do
-    [[ -z $lvl ]] && continue
-    rec "$lvl" "platform-$lvl" "$msg"
-  done < <(platform_findings "$p")
-}
-
 doctor_check_security() {
   if have ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
     rec warn ufw "ufw ทำงานอยู่ — อาจทับกฎ iptables ของ Arena VPN (ปิด ufw หรือย้ายกฎ)"
@@ -196,6 +249,9 @@ doctor_checks() {
   DOC_RESULTS=(); DOC_FAILS=0; DOC_ACTION=0
   doctor_check_env
   doctor_check_platform
+  doctor_check_dns
+  doctor_check_mtu
+  doctor_check_client_config
   doctor_check_public_ip
   doctor_check_services
   doctor_check_ports
@@ -246,11 +302,14 @@ doctor_fix() {
   # 3) services
   if systemd_available; then
     systemctl daemon-reload >/dev/null 2>&1 || true
-    svc start "wg-quick@$AVPN_WG_IF"
-    svc restart "openvpn-server@ovpn-tcp"
+    svc start "wg-quick@$AVPN_WG_IF" || true
+    svc restart "openvpn-server@ovpn-tcp" || true
     is_true "$AVPN_OVPN_UDP_ALT" && svc restart "openvpn-server@ovpn-udp"
-    is_true "$AVPN_DNS_ENABLED" && svc restart dnsmasq
-    svc restart arena-vpn-portal
+    if is_true "$AVPN_DNS_ENABLED"; then
+      # ใช้ dns_apply เพื่อตรวจไวยากรณ์ก่อน restart และยืนยันว่าตอบได้จริง
+      dns_apply || warn "ซ่อม DNS ไม่สำเร็จ — ดู: arena-vpn dns status"
+    fi
+    svc restart arena-vpn-portal || true
     if is_true "${AVPN_PORTAL_TLS:-1}"; then svc restart arena-vpn-portal-tls; fi
   fi
   # 4) SSH fallback

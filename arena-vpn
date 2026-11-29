@@ -26,6 +26,8 @@ source "$LIBDIR/platform.sh"
 # shellcheck source=/dev/null
 source "$LIBDIR/remote.sh"
 # shellcheck source=/dev/null
+source "$LIBDIR/probe.sh"
+# shellcheck source=/dev/null
 source "$LIBDIR/peers.sh"
 # shellcheck source=/dev/null
 source "$LIBDIR/wg.sh"
@@ -94,6 +96,14 @@ ${C_BOLD}ควบคุม VM จากระยะไกล (ใช้ได�
   arena-vpn remote <user@vm> <คำสั่ง>        สั่ง arena-vpn บน VM ผ่าน SSH
   arena-vpn proxy start <user@vm>           เปิด SOCKS5 ผ่าน SSH (ใช้ VPN โดยไม่ต้องมี TUN)
   arena-vpn proxy stop | status | test
+
+${C_BOLD}DNS + ตรวจ config ฝั่ง client${C_RESET}
+  arena-vpn dns status                      dnsmasq ตอบได้จริงไหม (ไม่ใช่แค่ service ขึ้น)
+  arena-vpn dns apply                       สร้าง config ใหม่ + restart + ยืนยันด้วยการถามจริง
+  arena-vpn dns fix-conf                    ซ่อม dnsmasq.conf ที่พังจากเวอร์ชันเก่า
+  arena-vpn dns probe                       ถาม DNS ในอุโมงค์ตรง ๆ
+  arena-vpn probe [อุปกรณ์ | --all]         ตรวจ config ที่แจกให้ client (DNS/MTU/Endpoint/AllowedIPs)
+  arena-vpn mtu [host]                      วัด MTU จริงของเส้นทาง (แก้ "โหลดขาดกลางทาง")
 
 ${C_BOLD}สถานะ / ซ่อม${C_RESET}
   arena-vpn status                           สรุปสถานะทั้งหมด
@@ -512,6 +522,56 @@ cmd_peer() {
   esac
 }
 
+# ---------------- dns ----------------
+cmd_dns() {
+  load_env
+  local sub=${1:-status}
+  case "$sub" in
+    status)
+      local st
+      st="$(dns_status)"
+      printf '\nDNS ในอุโมงค์: '
+      case $st in
+        up) printf '%s✔ ตอบได้%s (%s)\n' "$C_GREEN" "$C_RESET" "$AVPN_CLIENT_DNS" ;;
+        up-nodns) printf '%s✖ รันอยู่แต่ตอบไม่ได้%s — client จะใช้เน็ตไม่ได้\n' "$C_RED" "$C_RESET" ;;
+        down) printf '%s✖ ไม่ทำงาน%s — client ที่ชี้ %s จะ timeout\n' "$C_RED" "$C_RESET" "$AVPN_CLIENT_DNS" ;;
+        disabled) printf '%s○ ปิดตามการตั้งค่า%s\n' "$C_DIM" "$C_RESET" ;;
+        *) printf '%s? ตรวจไม่ได้%s (ไม่มี systemd/สิทธิ์ไม่พอ — ไม่ได้แปลว่าปกติ)\n' "$C_YELLOW" "$C_RESET" ;;
+      esac
+      printf '  upstream: %s · client DNS: %s · config: %s\n\n' \
+        "$AVPN_DNS_UPSTREAMS" "$AVPN_CLIENT_DNS" "$DNS_CONF"
+      dns_findings | while IFS=$'\t' read -r lvl msg; do
+        [[ -z $lvl ]] && continue
+        case $lvl in
+          ok) printf '  %s✔%s %s\n' "$C_GREEN" "$C_RESET" "$msg" ;;
+          warn) printf '  %s!%s %s\n' "$C_YELLOW" "$C_RESET" "$msg" ;;
+          fail) printf '  %s✖%s %s\n' "$C_RED" "$C_RESET" "$msg" ;;
+        esac
+      done
+      ;;
+    apply)
+      dns_apply
+      ;;
+    fix-conf)
+      dns_fix_conf
+      info "ตรวจต่อด้วย: arena-vpn dns status"
+      ;;
+    probe)
+      local out
+      if out="$(dns_probe)"; then
+        ok "DNS ตอบได้ (${out#ok:}) ที่ $AVPN_CLIENT_DNS"
+      else
+        err "DNS ตอบไม่ได้ — ทดสอบด้วย $out ที่ $AVPN_CLIENT_DNS"
+        info "ตรวจ: ss -lunp | grep :53 · journalctl -u dnsmasq -n 30"
+        return 1
+      fi
+      ;;
+    *)
+      die "dns: status | apply | fix-conf | probe"
+      ;;
+  esac
+}
+
 # ---------------- platform ----------------
 cmd_platform() {
   local sub=${1:-show}; shift || true
@@ -820,6 +880,12 @@ main() {
     platform)
       local sub2=${1:-show}; shift || true
       cmd_platform "$sub2" "$@"
+      ;;
+    probe) cmd_probe "$@" ;;
+    mtu) load_env; cmd_mtu "$@" ;;
+    dns)
+      local dsub=${1:-status}; shift || true
+      cmd_dns "$dsub" "$@"
       ;;
     remote) cmd_remote "$@" ;;
     proxy) cmd_proxy "$@" ;;

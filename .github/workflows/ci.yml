@@ -17,7 +17,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck qrencode zip openssl wireguard-tools python3
-          python3 -m pip install --quiet --break-system-packages cryptography
+          # pillow/fonttools/uharfbuzz ใช้สร้างภาพตัวอย่าง GUI ที่มีภาษาไทยถูกต้อง
+          # (PIL เองไม่ทำ Thai shaping → สระ/วรรณยุกต์ซ้อนกัน; ไม่มีก็ยังผ่าน แค่ภาพเป็นอังกฤษ)
+          python3 -m pip install --quiet --break-system-packages cryptography \
+            pillow fonttools uharfbuzz freetype-py || true
 
       - name: ตรวจ syntax
         run: |
@@ -39,6 +42,8 @@ jobs:
           python3 -c "import tkinter" 2>&1 | head -2 || true
           python3 -c "import PIL" 2>&1 | head -2 || true
           python3 -c "import fontTools" 2>&1 | head -2 || true
+          python3 -c "import uharfbuzz; print('uharfbuzz ok')" 2>&1 | head -2 || true
+          python3 -c "import freetype; print('freetype-py ok')" 2>&1 | head -2 || true
           echo "DISPLAY=${DISPLAY:-<ว่าง>}"
 
       - name: เทสต์ Arena Proxy GUI (core + กดปุ่มบน tkinter stub)

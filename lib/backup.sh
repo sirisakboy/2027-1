@@ -175,8 +175,8 @@ WantedBy=timers.target
 EOF
   systemd_available && {
     systemctl daemon-reload >/dev/null 2>&1 || true
-    svc enable arena-vpn-backup.timer
-    svc start arena-vpn-backup.timer
+    svc enable arena-vpn-backup.timer || true
+    svc start arena-vpn-backup.timer || true
   }
   ok "ตั้งสำรองอัตโนมัติรายสัปดาห์แล้ว (เก็บใน $AVPN_BACKUP_DIR)"
 }

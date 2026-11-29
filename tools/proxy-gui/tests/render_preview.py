@@ -57,6 +57,157 @@ def _pick(cands: list[str], fallback: str) -> str:
     return fallback
 
 
+# ── Thai shaping ด้วย HarfBuzz (PIL เองไม่ทำ → สระ/วรรณยุกต์ซ้อนกัน) ────────
+# ไม่บังคับ: ถ้าไม่มี uharfbuzz จะถอยไปวาดแบบไม่มี shaping (และใช้ข้อความอังกฤษ)
+try:
+    import uharfbuzz as _hb  # type: ignore
+    _HAS_HB = True
+except Exception:  # noqa: BLE001
+    _hb = None  # type: ignore
+    _HAS_HB = False
+
+_HB_FONTS: dict = {}
+_HB_FACES: dict = {}
+
+
+def _hb_font(path: str, size: int):
+    """คืน (hb.Font, face, scale) — scale แปลงหน่วยฟอนต์ → พิกเซล"""
+    key = (path, size)
+    if key in _HB_FONTS:
+        return _HB_FONTS[key]
+    if not _HAS_HB:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            face = _hb.Face(fh.read())
+        hbf = _hb.Font(face)
+        # ตั้งขนาดเป็นพิกเซล: ต้องตั้งทั้ง scale (หน่วยฟอนต์) และ ppem
+        upem = face.upem or 1000
+        hbf.scale = (upem, upem)
+        hbf.ppem = (size, size)
+        hbf.ptem = float(size)
+        res = (hbf, face, float(size) / float(upem))
+        _HB_FONTS[key] = res
+        return res
+    except Exception:  # noqa: BLE001
+        _HB_FONTS[key] = None
+        return None
+
+
+def shape_runs(text: str) -> list:
+    """แบ่งข้อความเป็นช่วง ๆ ตามฟอนต์ — "ฟอนต์เดียวต่อคำ" เพื่อให้ tamaño สม่ำเสมอ
+
+    กติกา:
+      • ข้อความละติน/ตัวเลข/ช่องว่าง → ฟอนต์ไทย ถ้ามี glyph (Chakra Petch/Sarabun มีครบ)
+        มิฉะนั้น → DejaVu
+      • อักขระไทย → ฟอนต์ไทย
+      • สัญลักษณ์ (✔ ▸ ● →) → DejaVu เสมอ (ฟอนต์ไทยไม่มี)
+    การสลับฟอนต์กลางคำทำให้ขนาดตัวอักษรกระโดด (DejaVu กว้างกว่าฟอนต์ไทยเกือบ 2 เท่า)
+    """
+    runs: list = []
+    for ch in text:
+        if _is_thai(ch):
+            path = FONT_R
+        elif ch in "\u200b\u200c\u200d\ufe0f":
+            path = FONT_R if runs else "SYM"
+        elif _sym_only(ch):
+            path = "SYM"
+        else:
+            path = FONT_R if _font_has(FONT_R, ch) else "SYM"
+        if runs and runs[-1][0] == path:
+            runs[-1][1].append(ch)
+        else:
+            runs.append((path, [ch]))
+    return [(p, "".join(cs)) for p, cs in runs]
+
+
+_SYM_CHARS = set("✔✓✖✗×●○◌▸▾►▶→←↑↓·•—–…⏵")
+
+
+def _sym_only(ch: str) -> bool:
+    return ch in _SYM_CHARS
+
+
+def shape_width(text: str, size: int) -> float:
+    """ความกว้างจาก HarfBuzz (หน่วยพิกเซล) — ใช้แทน textlength"""
+    if not _HAS_HB:
+        return 0.0
+    total = 0.0
+    for path, seg in shape_runs(text):
+        fp = _sym_path(size) if path == "SYM" else path
+        got = _hb_font(fp, size)
+        if not got:
+            return 0.0
+        hbf, _face, scale = got
+        buf = _hb.Buffer()
+        buf.add_str(seg)
+        buf.guess_segment_properties()
+        _hb.shape(hbf, buf)
+        total += sum(p.x_advance for p in buf.glyph_positions) * scale
+    return total
+
+
+def draw_shaped(d, xy, text: str, size: int, *, fill=None) -> None:
+    """วาดข้อความโดยให้ HarfBuzz จัดตำแหน่ง glyph (Thai mark ถูกวางถูกที่)"""
+    if not _HAS_HB:
+        return
+    if fill is None:
+        fill = FG
+    x, y = float(xy[0]), float(xy[1])
+    for path, seg in shape_runs(text):
+        fp = _sym_path(size) if path == "SYM" else path
+        got = _hb_font(fp, size)
+        if not got:
+            continue
+        hbf, _face, scale = got
+        buf = _hb.Buffer()
+        buf.add_str(seg)
+        buf.guess_segment_properties()
+        _hb.shape(hbf, buf)
+        for info, pos in zip(buf.glyph_infos, buf.glyph_positions):
+            # วาด glyph เดียวตาม glyph id จากฟอนต์จริง (ผ่าน freetype)
+            _draw_glyph(d, fp, size, info.codepoint, x + pos.x_offset * scale,
+                        y + pos.y_offset * scale, fill)
+            x += pos.x_advance * scale
+
+
+_FT_FACES: dict = {}
+
+
+def _draw_glyph(d, path: str, size: int, gid: int, x: float, y: float, fill) -> None:
+    """วาด glyph ตามหมายเลข (ต้องมี freetype) — ถ้าไม่มีก็ข้าม"""
+    try:
+        import freetype
+    except ImportError:
+        return
+    key = (path, size)
+    face = _FT_FACES.get(key)
+    if face is None:
+        try:
+            face = freetype.Face(path)
+        except Exception:  # noqa: BLE001
+            return
+        _FT_FACES[key] = face
+    face.set_pixel_sizes(0, size)
+    face.load_glyph(gid, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_TARGET_NORMAL)
+    bmp = face.glyph.bitmap
+    if bmp.width == 0 or bmp.rows == 0:
+        return
+    img = Image.frombytes("L", (bmp.width, bmp.rows), bytes(bmp.buffer))
+    gx = int(round(x)) + face.glyph.bitmap_left
+    gy = int(round(y)) - face.glyph.bitmap_top
+    # ย้อมสีตาม fill
+    if fill != (255, 255, 255):
+        colored = Image.new("RGB", img.size, fill)
+        d._image.paste(colored, (gx, gy), img)
+    else:
+        d._image.paste(img.convert("RGB"), (gx, gy), img)
+
+
+def _sym_path(size: int) -> str:
+    return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
 # ── หาฟอนต์ที่รองรับภาษาไทย ──────────────────────────────────────────────
 # ลำดับ: repo sirisakboy/thai-font (ถ้าโคลนไว้) → ฟอนต์ในระบบ (Kali มี Noto/TLWG)
 # ถ้าไม่พบเลย จะใช้ DejaVu + แสดงข้อความอังกฤษแทน (ภาพยังอ่านออก)
@@ -68,9 +219,10 @@ THAI_FONT_DIR = os.environ.get("THAI_FONT_DIR", "/tmp/thai-font")
 
 # ชื่อที่ต้องการ (เรียงตามความชอบ) — Chakra Petch เข้ากับ UI มืดที่สุด
 PREFERRED = [
-    "TH Chakra Petch",       # UI สมัยใหม่ อ่านง่าย
+    "TH Krub",               # UI ไทยอ่านง่าย น้ำหนักพอดีบนพื้นมืด (เลือกจากภาพเทียบจริง)
     "TH Niramit AS",
-    "TH Krub",
+    "TH KoHo",
+    "TH Chakra Petch",       # สวยแต่เส้นบาง/สระเล็ก อ่านยากที่ขนาด 13-16px
     "THSarabun",
     "NotoSansThai", "Noto Sans Thai", "Sarabun",
     "tlwg", "Waree", "Loma", "Garuda", "Kinnari", "Norasi",
@@ -106,12 +258,33 @@ def _pref_rank(path: str) -> int:
 
 
 _ok_cands = [c for c in _cands if _has_thai(c)]
-_ok_cands.sort(key=_pref_rank)
 
-FONT_R = _pick(_ok_cands[:40], "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
-# ตัวหนา: เอาตัวที่ชื่อเข้าคู่กันและมี Bold
-_stem = Path(FONT_R).stem
-_bold_pool = [c for c in _ok_cands if Path(c).stem.startswith(_stem) and "Bold" in Path(c).stem]
+
+def _style_rank(path: str) -> int:
+    """0 = Regular, 1 = Bold, 2 = อื่น ๆ, 3 = Italic/Oblique (ไม่ต้องการเป็นฟอนต์หลัก)"""
+    stem = Path(path).stem.lower()
+    italic = "italic" in stem or "oblique" in stem
+    bold = "bold" in stem
+    if italic:
+        return 3
+    if bold:
+        return 1
+    return 0
+
+
+# เลือกฟอนต์หลัก = Regular (ไม่เอียง ไม่หนา) ของตระกูลที่ชอบที่สุด
+_ok_cands.sort(key=lambda c: (_pref_rank(c), _style_rank(c)))
+FONT_R = _pick([c for c in _ok_cands if _style_rank(c) == 0][:40],
+               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+if not _has_thai(FONT_R):                     # ไม่มี Regular → ยอมใช้ตัวอื่น
+    FONT_R = _pick(_ok_cands[:40], "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+
+# ตัวหนา: ตระกูลเดียวกัน + Bold (ไม่เอียง)
+_stem = Path(FONT_R).stem.replace(" Bold", "").replace(" Regular", "").strip()
+_bold_pool = [c for c in _ok_cands
+              if Path(c).stem.lower().startswith(_stem.lower())
+              and "bold" in Path(c).stem.lower()
+              and "italic" not in Path(c).stem.lower()]
 FONT_B = _pick(_bold_pool, FONT_R)
 FONT_M = FONT_R   # log มีภาษาไทย → ต้องใช้ฟอนต์ไทย (mono มาตรฐานไม่มี glyph ไทย)
 
@@ -190,6 +363,13 @@ def draw_mixed(d, xy, text, f_thai=None, *, fill=FG, f_sym=None, _font=None):
     """
     f_thai = f_thai if f_thai is not None else (_font or font(13))
     _sz = int(getattr(f_thai, "size", 13) or 13)
+    # ── มี HarfBuzz = วาดแบบ shaped (Thai mark วางถูกตำแหน่ง) ──
+    if TH and _HAS_HB and getattr(f_thai, "path", None) and not getattr(f_thai, "_default", False):
+        try:
+            draw_shaped(d, xy, text, _sz, fill=fill)
+            return
+        except Exception:  # noqa: BLE001
+            pass
     # f_sym ต้องเป็นฟอนต์ "สัญลักษณ์" จริง (DejaVu) ไม่ใช่ฟอนต์ไทย
     if f_sym is None:
         _fp = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" \
@@ -237,6 +417,13 @@ def measure(d, text, f_thai=None, *, _font=None):
     """วัดความกว้างข้อความแบบผสมฟอนต์ (ให้ตรงกับ draw_mixed)"""
     f_thai = f_thai if f_thai is not None else (_font or font(13))
     _sz = int(getattr(f_thai, "size", 13) or 13)
+    if TH and _HAS_HB and getattr(f_thai, "path", None):
+        try:
+            w = shape_width(text, _sz)
+            if w > 0:
+                return w
+        except Exception:  # noqa: BLE001
+            pass
     _fp = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
            if "Bold" in str(getattr(f_thai, "path", ""))
            else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")

@@ -18,6 +18,8 @@ arena-vpn.env
 *.log
 *.zip
 build/
+# ภาพที่เรนเดอร์ใหม่ทุกครั้ง (ไฟล์ที่ใช้จริงอยู่ที่ docs/images/)
+tools/proxy-gui/preview-*.png
 dist/
 tmp/
 tests/.work/
