@@ -785,12 +785,7 @@ RUN_GCP() { PATH="$FB:/usr/bin:/bin" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g';
 OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
-if [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]]; then
-  pass "สรุปว่าฟรี (เหลือแค่ค่า IP)"
-else
-  echo "── DEBUG gcp output ──"; printf '%s\n' "$OUT"
-  fail "สรุปผิด" "$(printf '%s' "$OUT" | tail -8)"
-fi
+[[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
 # region สิงคโปร์ → ต้องเตือน
 OUT="$(PATH="$FB:/usr/bin:/bin" FAKE_ZONE=asia-southeast1-b bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
@@ -991,11 +986,6 @@ if python3 "$ROOT/tools/proxy-gui/tests/test_gui.py" >"$WORK/gui.log" 2>&1; then
   GN=$(sed -n 's/^RESULT pass=\([0-9]*\) fail=.*/\1/p' "$WORK/gui.log" | tail -1)
   pass "ชุดเทสต์ GUI ผ่านทั้งหมด ($GN checks)"
 else
-  # DEBUG: โชว์สาเหตุจริงบน CI (CI ดึง log ไม่ได้)
-  echo "── gui.log (20 บรรทัดแรก) ──"
-  head -20 "$WORK/gui.log" 2>/dev/null
-  echo "── gui.log (15 บรรทัดท้าย) ──"
-  tail -15 "$WORK/gui.log" 2>/dev/null
   fail "ชุดเทสต์ GUI ไม่ผ่าน" "$(tail -5 "$WORK/gui.log")"
 fi
 
