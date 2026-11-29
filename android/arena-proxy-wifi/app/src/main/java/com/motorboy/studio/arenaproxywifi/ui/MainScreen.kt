@@ -112,10 +112,17 @@ fun MainScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     isError = s.errors.any { it.contains("พอร์ต") },
                 )
+                val pv = s.portText.toIntOrNull() ?: 0
                 Text(
-                    ProxyRules.portHint(s.portText.toIntOrNull() ?: 0),
-                    fontSize = 11.sp, color = dim, modifier = Modifier.padding(top = 2.dp),
+                    ProxyRules.portHint(pv),
+                    fontSize = 11.sp,
+                    color = if (ProxyRules.isServicePort(pv)) Color(0xFFE9C46A) else dim,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
+                ProxyRules.servicePortWarning(pv)?.let { w ->
+                    Text("⚠ $w", fontSize = 11.sp, color = Color(0xFFE9C46A),
+                        modifier = Modifier.padding(top = 2.dp))
+                }
 
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,9 +161,21 @@ fun MainScreen() {
                         color = if (s.probeOk) accent else danger, fontSize = 12.sp,
                     )
                 }
-                if (s.scanned.isNotEmpty()) {
+                if (s.scannedProxy.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    Text("พอร์ตที่เปิด: " + s.scanned.joinToString(", "), fontSize = 12.sp, color = accent)
+                    Text("พอร์ต proxy ที่เปิด: " + s.scannedProxy.joinToString(", "),
+                        fontSize = 12.sp, color = accent)
+                }
+                if (s.scannedService.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "พอร์ตบริการ (ไม่ใช่ proxy): " + s.scannedService.joinToString(", "),
+                        fontSize = 12.sp, color = Color(0xFFE9C46A),
+                    )
+                    Text(
+                        "เปิดอยู่เพราะมีหน้า admin/SSH/HTTPS — ไม่ได้แปลว่า proxy ทำงาน",
+                        fontSize = 11.sp, color = dim,
+                    )
                 }
             }
 

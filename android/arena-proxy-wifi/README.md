@@ -17,7 +17,7 @@ GitHub → **Actions** → `Android — build APK` → run ล่าสุด �
 ## Build เอง
 
 ```bash
-gradle testDebugUnitTest     # 31 เคส
+gradle testDebugUnitTest     # 38 เคส
 gradle assembleDebug
 # → app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -36,7 +36,9 @@ API ถูกถอดออกหมดตั้งแต่ Android 11 (`WifiM
 ```
 ProxyRules.kt    ⭐ กฎทั้งหมด (ไม่แตะ Android API → test บน JVM ได้)
 WifiProxy.kt     อ่าน IP/เกตเวย์ + สร้าง PAC
-ProxyProbe.kt    ตรวจพอร์ต + สแกน 6 พอร์ตยอดนิยม
+ProxyProbe.kt    ตรวจพอร์ต + สแกน 2 กลุ่ม
+                 · proxy:    10809 10808 7890 8080 1080 8888 8118 1081
+                 · บริการ:   443 8443 80 22  (ไม่ใช่ proxy — แยกให้ผู้ใช้เห็นชัด)
 PacServer.kt     PAC server จิ๋ว 127.0.0.1:8199
 SettingsStore.kt SharedPreferences
 ui/              MainScreen (Compose) + MainViewModel

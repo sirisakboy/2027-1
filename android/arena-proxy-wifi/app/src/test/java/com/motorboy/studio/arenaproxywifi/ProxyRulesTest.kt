@@ -122,6 +122,53 @@ class ProxyRulesTest {
         }
     }
 
+    // ── พอร์ตที่สแกน: ต้องครบตามที่ผู้ใช้ขอ ──
+    @Test fun `สแกนพอร์ต 443_8443_22_80_8080 ครบ`() {
+        listOf(443, 8443, 22, 80, 8080).forEach {
+            assertTrue("ขาดพอร์ต $it", ProxyRules.COMMON_PORTS.contains(it))
+        }
+    }
+
+    @Test fun `พอร์ต proxy เดิมยังอยู่`() {
+        listOf(10809, 10808, 7890, 8080, 1080, 8888).forEach {
+            assertTrue("ขาด $it", ProxyRules.PROXY_PORTS.contains(it))
+        }
+    }
+
+    @Test fun `443_8443_80_22 เป็น service ไม่ใช่ proxy`() {
+        listOf(443, 8443, 80, 22).forEach {
+            assertTrue("$it ควรเป็น service port", ProxyRules.isServicePort(it))
+        }
+        listOf(10809, 10808, 7890, 8080, 1080).forEach {
+            assertFalse("$it ไม่ควรเป็น service port", ProxyRules.isServicePort(it))
+        }
+    }
+
+    @Test fun `service port ทุกตัวมีคำเตือน`() {
+        ProxyRules.SERVICE_PORTS.forEach {
+            val w = ProxyRules.servicePortWarning(it)
+            assertTrue("$it ควรมีคำเตือน", w != null && w.isNotEmpty())
+        }
+    }
+
+    @Test fun `พอร์ต proxy ไม่มีคำเตือน`() {
+        ProxyRules.PROXY_PORTS.forEach {
+            assertNull("$it ไม่ควรเตือน", ProxyRules.servicePortWarning(it))
+        }
+    }
+
+    @Test fun `คำใบ้ของพอร์ตใหม่ไม่ว่างและบอกว่าไม่ใช่ proxy`() {
+        assertTrue(ProxyRules.portHint(443).contains("ไม่ใช่ proxy"))
+        assertTrue(ProxyRules.portHint(80).contains("ไม่ใช่ proxy"))
+        assertTrue(ProxyRules.portHint(22).contains("ไม่ใช่ proxy"))
+        assertTrue(ProxyRules.portHint(8443).isNotEmpty())
+    }
+
+    @Test fun `COMMON_PORTS รวมทั้งสองกลุ่มและไม่ซ้ำ`() {
+        assertEquals(ProxyRules.PROXY_PORTS + ProxyRules.SERVICE_PORTS, ProxyRules.COMMON_PORTS)
+        assertEquals(ProxyRules.COMMON_PORTS.size, ProxyRules.COMMON_PORTS.toSet().size)
+    }
+
     // ── PAC ──
     @Test fun `PAC มี DIRECT และ PROXY ถูกต้อง`() {
         val w = WifiProxy()

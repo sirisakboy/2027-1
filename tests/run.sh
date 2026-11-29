@@ -1019,8 +1019,15 @@ sys.path.insert(0, str(root / "tools/proxy-gui"))
 import arena_proxy_core as core
 kt = (root / "android/arena-proxy-wifi/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyRules.kt").read_text(encoding="utf-8")
 
-# 1) no_proxy ต้องเหมือนกันทุกตัว
-kt_ips = set(re.findall(r'"(\d+\.\d+\.\d+\.\d+)"', kt.split("DEFAULT_NO_PROXY")[1].split("]")[0]))
+# 1) no_proxy ต้องเหมือนกันทุกตัว — ตัดเฉพาะบล็อก DEFAULT_NO_PROXY
+import re as _re
+# ตัดคอมเมนต์ก่อน (// และ /* */) ไม่งั้นจะจับ (...) ในคอมเมนต์
+kt_code = _re.sub(r"/\*.*?\*/", "", kt, flags=_re.S)
+kt_code = _re.sub(r"//[^\n]*", "", kt_code)
+m = _re.search(r"DEFAULT_NO_PROXY[^=]*=\s*listOf\((.*?)\)\s*\n", kt_code, _re.S)
+assert m, "หา DEFAULT_NO_PROXY ใน Kotlin ไม่เจอ"
+_block = m.group(1)
+kt_ips = set(_re.findall(r'"(\d+\.\d+\.\d+\.\d+)"', _block))
 py_ips = {x for x in core.DEFAULT_NO_PROXY if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", x)}
 missing = py_ips - kt_ips
 assert not missing, f"Android ขาด no_proxy: {missing}"
@@ -1035,7 +1042,7 @@ assert "http_proxy" not in env2, "Python ยังใส่ socks ใน http_pr
 assert env2["all_proxy"].startswith("socks5h://"), env2["all_proxy"]
 
 # 3) Kotlin ต้องไม่มี CIDR ในค่าเริ่มต้น
-assert "/8" not in kt.split("DEFAULT_NO_PROXY")[1].split("]")[0], "มี CIDR ใน Android"
+assert "/8" not in _block, "มี CIDR ใน Android"
 
 # 4) มี URL scheme ถูกต้องใน Kotlin
 assert 'socks5h' in kt and '"http"' in kt
@@ -1057,6 +1064,22 @@ grep -q "fun probe(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/
   && pass "มี probe ตรวจ proxy ก่อนใช้" || fail "ไม่มี probe"
 grep -q "fun scan(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyProbe.kt" \
   && pass "มีสแกนหาพอร์ต (ช่วยผู้ใช้ที่จำพอร์ตผิด)" || fail "ไม่มี scan"
+
+# พอร์ตที่ต้องสแกน — ผู้ใช้ขอเพิ่ม 443/8443/22/80 (8080 มีอยู่แล้ว)
+for pn in 443 8443 22 80 8080 10809; do
+  grep -qE "\b$pn\b" "$PR" && pass "สแกนพอร์ต $pn" || fail "ขาดพอร์ต $pn"
+done
+# ต้องแยก "พอร์ตบริการ" ออกจาก "พอร์ต proxy" (ไม่ให้เข้าใจผิด)
+grep -q "SERVICE_PORTS" "$PR" && pass "แยก SERVICE_PORTS (443/8443/80/22)" \
+  || fail "ไม่แยกพอร์ตบริการ"
+grep -q "isServicePort" "$PR" && pass "มี isServicePort() เตือนผู้ใช้" || fail "ไม่มี isServicePort"
+grep -q "servicePortWarning" "$PR" && pass "มีคำเตือนต่อพอร์ต" || fail "ไม่มีคำเตือน"
+grep -q "ProxyRules.isServicePort" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "UI เตือนเมื่อกรอกพอร์ตบริการ" || fail "UI ไม่เตือน"
+grep -q "scannedService" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainViewModel.kt" \
+  && pass "ผลสแกนแยกกลุ่มใน state" || fail "ไม่แยกกลุ่มผลสแกน"
+grep -q "ไม่ได้แปลว่า proxy" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "UI อธิบายว่าพอร์ตบริการไม่ใช่ proxy" || fail "UI ไม่อธิบาย"
 
 # unit tests ของ Kotlin ต้องมีจริงและครอบกฎสำคัญ
 TST="$AND/app/src/test/java/com/motorboy/studio/arenaproxywifi/ProxyRulesTest.kt"

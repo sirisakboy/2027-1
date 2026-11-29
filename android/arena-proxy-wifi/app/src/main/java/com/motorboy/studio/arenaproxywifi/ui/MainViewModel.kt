@@ -51,7 +51,8 @@ data class UiState(
     val probeOk: Boolean = false,
     val errors: List<String> = emptyList(),
     val log: List<Pair<String, String>> = emptyList(),
-    val scanned: List<Int> = emptyList(),
+    val scannedProxy: List<Int> = emptyList(),
+    val scannedService: List<Int> = emptyList(),
 )
 
 class MainViewModel(context: Context) : ViewModel() {
@@ -125,10 +126,23 @@ class MainViewModel(context: Context) : ViewModel() {
         if (h.isEmpty()) { log("warn", "ใส่ IP ก่อนสแกน"); return }
         viewModelScope.launch {
             log("info", "สแกนพอร์ตบน $h …")
-            val found = ProxyProbe.scan(h)
-            _s.value = _s.value.copy(scanned = found)
-            if (found.isEmpty()) log("warn", "ไม่พบพอร์ตที่เปิดบน $h")
-            else log("ok", "พบพอร์ตเปิด: ${found.joinToString(", ")}")
+            val r = ProxyProbe.scan(h)
+            _s.value = _s.value.copy(scannedProxy = r.proxyPorts, scannedService = r.servicePorts)
+            if (r.proxyPorts.isNotEmpty()) {
+                log("ok", "พอร์ต proxy ที่เปิด: ${r.proxyPorts.joinToString(", ")}")
+                // เติมพอร์ตให้อัตโนมัติถ้าผู้ใช้ยังไม่ได้แก้
+                if (r.proxyPorts.size == 1) {
+                    val only = r.proxyPorts.first()
+                    _s.value = _s.value.copy(portText = only.toString(), kind = ProxyRules.guessKind(only))
+                    store.portText = only.toString()
+                    log("info", "เติมพอร์ต $only ให้ (เปิดอยู่พอร์ตเดียว)")
+                }
+            } else {
+                log("warn", "ไม่พบพอร์ต proxy บน $h")
+            }
+            if (r.servicePorts.isNotEmpty()) {
+                log("info", "พอร์ตบริการ (ไม่ใช่ proxy): ${r.servicePorts.joinToString(", ")}")
+            }
         }
     }
 

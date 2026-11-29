@@ -37,8 +37,36 @@ object ProxyRules {
     const val KIND_HTTP = "http"
     const val KIND_SOCKS5 = "socks5"
 
-    /** พอร์ตเริ่มต้นของ proxy ที่พบบนมือถือ */
-    val COMMON_PORTS = listOf(10809, 10808, 7890, 8080, 1080, 8888)
+    /**
+     * พอร์ตที่แอปจะสแกน — แยกเป็น 2 กลุ่มเพราะความหมายต่างกันมาก
+     *
+     * ⚠️ กลุ่มที่ 2 (443/8443/80/22) **ไม่ใช่ proxy port ปกติ**
+     *    เกตเวย์มือถือ/เราเตอร์มักเปิดพอร์ตเหล่านี้ไว้ (หน้า admin, SSH, HTTPS)
+     *    ถ้าเหมารวมกับกลุ่มแรก ผู้ใช้จะเข้าใจผิดว่ามี proxy ทั้งที่ไม่มี
+     *    → แสดงผลแยกกลุ่ม + เตือนชัดเจนใน UI
+     */
+    val PROXY_PORTS = listOf(10809, 10808, 7890, 8080, 1080, 8888, 8118, 1081)
+
+    /** พอร์ตบริการทั่วไป — เปิดได้แต่ไม่ใช่ proxy (อาจเป็นหน้า admin / SSH / HTTPS) */
+    val SERVICE_PORTS = listOf(443, 8443, 80, 22)
+
+    /** รวมทั้งหมดที่สแกน (proxy ก่อน แล้วค่อยบริการ) */
+    val COMMON_PORTS = PROXY_PORTS + SERVICE_PORTS
+
+    /** true ถ้าพอร์ตนี้ปกติ "ไม่ใช่" proxy — ใช้เตือนผู้ใช้ */
+    fun isServicePort(port: Int): Boolean = SERVICE_PORTS.contains(port)
+
+    /**
+     * ตรวจว่าใช้พอร์ตนี้เป็น proxy ได้สมเหตุสมผลไหม
+     * คืน null = ไม่มีอะไรต้องเตือน, คืนข้อความ = ควรเตือนก่อนใช้
+     */
+    fun servicePortWarning(port: Int): String? = when (port) {
+        443 -> "443 ปกติเป็น HTTPS ของเว็บ ไม่ใช่ proxy — ถ้าเปิดอยู่มักเป็นหน้า admin"
+        8443 -> "8443 เป็น HTTPS สำรอง — ใช้เป็น proxy ได้เฉพาะถ้าตั้งไว้จริง"
+        80 -> "80 เป็น HTTP ของเว็บ ไม่ใช่ proxy — มักเป็นหน้า admin ของมือถือ"
+        22 -> "22 คือ SSH ไม่ใช่ proxy — เปิดอยู่เพราะ SSH ไม่ได้แปลว่า proxy ทำงาน"
+        else -> null
+    }
 
     /**
      * ตรวจค่าที่ผู้ใช้กรอก — คืนรายการข้อผิดพลาด (ว่าง = ผ่าน)
@@ -131,6 +159,13 @@ object ProxyRules {
         7890 -> "Clash / Clash Meta HTTP"
         8080 -> "HTTP proxy ทั่วไป"
         1080 -> "SOCKS5 ทั่วไป"
+        1081 -> "SOCKS/HTTP สำรอง (v2rayN, xray)"
+        8888 -> "HTTP proxy อื่น ๆ (Charles / Fiddler / ProxyDroid)"
+        8118 -> "Privoxy HTTP"
+        443 -> "HTTPS เว็บ — ไม่ใช่ proxy (มักเป็นหน้า admin ของมือถือ)"
+        8443 -> "HTTPS สำรอง — ใช้เป็น proxy ได้ถ้าตั้งไว้เอง"
+        80 -> "HTTP เว็บ — ไม่ใช่ proxy (มักเป็นหน้า admin)"
+        22 -> "SSH — ไม่ใช่ proxy (แต่ใช้ -D สร้าง SOCKS ได้)"
         else -> "ตรวจให้ตรงกับที่ตั้งไว้ในแอปบนมือถือ"
     }
 

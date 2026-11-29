@@ -39,18 +39,39 @@ object ProxyProbe {
             }
         }
 
+    /** ผลสแกน แยกกลุ่มเพื่อไม่ให้ผู้ใช้เข้าใจผิด */
+    data class ScanResult(
+        val proxyPorts: List<Int>,
+        val servicePorts: List<Int>,
+    ) {
+        val all: List<Int> get() = proxyPorts + servicePorts
+        val isEmpty: Boolean get() = all.isEmpty()
+    }
+
     /**
-     * สแกนพอร์ตที่พบบ่อยบน host เดียวกัน — ช่วยผู้ใช้ที่จำพอร์ตผิด
-     * (v2rayNG 10809 HTTP / 10808 SOCKS · Clash 7890 · ทั่วไป 8080/1080)
+     * สแกนพอร์ตบน host เดียวกัน — ช่วยผู้ใช้ที่จำพอร์ตผิด
+     *
+     * สแกน 2 กลุ่ม:
+     *   proxyPorts   — 10809/10808/7890/8080/1080/8888/8118/1081 (คาดว่าเป็น proxy)
+     *   servicePorts — 443/8443/80/22 (บริการทั่วไป **ไม่ใช่ proxy**)
+     *
+     * ⚠️ การที่ 443/80 เปิดอยู่ไม่ได้แปลว่ามี proxy — เกตเวย์มือถือมักมีหน้า admin
+     *    UI จึงต้องแสดงแยกกลุ่ม ไม่รวมเป็น "พบพอร์ตเปิด" ก้อนเดียว
      */
-    suspend fun scan(host: String, timeoutMs: Int = 600): List<Int> =
+    suspend fun scan(host: String, timeoutMs: Int = 700): ScanResult =
         withContext(Dispatchers.IO) {
-            ProxyRules.COMMON_PORTS.filter { p ->
-                try {
-                    Socket().use { s -> s.connect(InetSocketAddress(host, p), timeoutMs); true }
-                } catch (_: Exception) {
-                    false
-                }
+            ScanResult(
+                proxyPorts = probeAll(host, ProxyRules.PROXY_PORTS, timeoutMs),
+                servicePorts = probeAll(host, ProxyRules.SERVICE_PORTS, timeoutMs),
+            )
+        }
+
+    private fun probeAll(host: String, ports: List<Int>, timeoutMs: Int): List<Int> =
+        ports.filter { p ->
+            try {
+                Socket().use { s -> s.connect(InetSocketAddress(host, p), timeoutMs); true }
+            } catch (_: Exception) {
+                false
             }
         }
 }
