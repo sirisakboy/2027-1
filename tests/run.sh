@@ -801,6 +801,11 @@ _GOT="$(PATH="$FB:/usr/bin:/bin" command -v curl)"
 OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
+if [[ -n ${CI:-} ]]; then
+  printf '::error::DBG len=%s\n' "${#OUT}"
+  printf '::error::DBG hex_tail=%s\n' "$(printf '%s' "$OUT" | tail -c 120 | od -An -c | tr -d '\n' | head -c 300)"
+  printf '::error::DBG grep=%s\n' "$(printf '%s' "$OUT" | grep -c 'free tier' || true)"
+fi
 [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
 # region สิงคโปร์ → ต้องเตือน
