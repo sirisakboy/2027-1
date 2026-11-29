@@ -17,18 +17,30 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: ตั้ง JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: ตั้ง Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: ติดตั้ง SDK platform 34
+      # GitHub runner มี Android SDK ติดตั้งมาแล้วที่ $ANDROID_HOME
+      # ไม่ใช้ android-actions/setup-android (ล้มเหลวในรอบก่อน)
+      - name: ตรวจ Android SDK ที่มีอยู่
         run: |
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" >/dev/null
-          yes | sdkmanager --licenses >/dev/null || true
+          set -e
+          echo "ANDROID_HOME=${ANDROID_HOME:-<ว่าง>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<ว่าง>}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then echo "::error::ไม่พบ Android SDK ที่ $SDK"; exit 1; fi
+          ls "$SDK" || true
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          # ต้องมี platform 34 — ถ้าไม่มีให้ติดตั้งเอง
+          if [ ! -d "$SDK/platforms/android-34" ]; then
+            echo "ติดตั้ง platform 34 …"
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-34" \
+              "build-tools;34.0.0" || "$SDK/tools/bin/sdkmanager" --install \
+              "platforms;android-34" "build-tools;34.0.0"
+          fi
+          ls "$SDK/platforms" || true
 
       - name: ตั้ง Gradle
         uses: gradle/actions/setup-gradle@v3
