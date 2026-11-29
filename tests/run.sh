@@ -29,9 +29,12 @@ export AVPN_PUBLIC_HOST="vpn.test.local"
 C_OK=$'\033[32m'; C_NO=$'\033[31m'; C_SK=$'\033[33m'; C_Z=$'\033[0m'
 [[ -t 1 ]] || { C_OK=""; C_NO=""; C_SK=""; C_Z=""; }
 
-pass() { PASS=$((PASS + 1)); printf '  %s✔%s %s\n' "$C_OK" "$C_Z" "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf '  %s✖%s %s\n' "$C_NO" "$C_Z" "$1"; [[ -n ${2:-} ]] && printf '      %s\n' "$2"; }
-skip() { SKIP=$((SKIP + 1)); printf '  %s○%s %s (ข้าม)\n' "$C_SK" "$C_Z" "$1"; }
+# ⚠️ ต้อง return 0 เสมอ — ไม่งั้น `[[ ... ]] && pass X || fail Y` จะเรียก fail ซ้ำ
+#    เมื่อ printf เขียนไม่สำเร็จ (stdout เป็น pipe ที่ปิดแล้ว = SIGPIPE/EPIPE)
+#    ซึ่งเกิดจริงบน CI ที่ stdout ถูก pipe ผ่าน tee/grep — พังเฉพาะบน CI
+pass() { PASS=$((PASS + 1)); { printf '  %s✔%s %s\n' "$C_OK" "$C_Z" "$1"; } 2>/dev/null || true; return 0; }
+fail() { FAIL=$((FAIL + 1)); { printf '  %s✖%s %s\n' "$C_NO" "$C_Z" "$1"; [[ -n ${2:-} ]] && printf '      %s\n' "$2"; } 2>/dev/null || true; return 0; }
+skip() { SKIP=$((SKIP + 1)); { printf '  %s○%s %s (ข้าม)\n' "$C_SK" "$C_Z" "$1"; } 2>/dev/null || true; return 0; }
 group() { printf '\n%s▸ %s%s\n' $'\033[1m' "$1" "$C_Z"; }
 
 cleanup() { rm -rf "$WORK"; }
@@ -798,15 +801,7 @@ _GOT="$(PATH="$FB:/usr/bin:/bin" command -v curl)"
 OUT="$(RUN_GCP)"
 [[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด: $OUT"
 [[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
-if [[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]]; then
-  pass "สรุปว่าฟรี (เหลือแค่ค่า IP)"
-else
-  if [[ -n ${CI:-} ]]; then
-    printf '::error::GCP_LEN=%s MATCH=%s\n' "${#OUT}" "$(printf '%s' "$OUT" | grep -c 'ไม่ได้อยู่นอก' || true)"
-    printf '%s\n' "$OUT" | tail -20 | while IFS= read -r l; do printf '::error::GCP| %s\n' "${l:0:190}"; done
-  fi
-  fail "สรุปผิด"
-fi
+[[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
 
 # region สิงคโปร์ → ต้องเตือน
 OUT="$(RUN_GCP FAKE_ZONE=asia-southeast1-b)"
