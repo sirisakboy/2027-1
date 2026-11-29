@@ -528,13 +528,18 @@ chmod +x "$TMPL/systemctl"
 OUT=$(PATH="$TMPL:$PATH" FAKE_ACTIVE="" AVPN_ALLOW_NONROOT=1 \
   AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_OVPN_SERVER_IP2=10.9.1.1 \
   AVPN_DNS_ENABLED=1 \
-  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; dns_status' 2>&1)
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh
+           dns_probe() { return 0; }   # แม้ DNS ตอบได้ ก็ต้องรายงานว่า service ตาย
+           dns_status' 2>&1)
 [[ $OUT == "down" ]] && pass "dnsmasq ตาย → dns_status=down (ไม่ใช่ up)" || fail "dns_status=$OUT (ควรเป็น down)"
 OUT=$(PATH="$TMPL:$PATH" FAKE_ACTIVE=1 AVPN_ALLOW_NONROOT=1 \
   AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_OVPN_SERVER_IP2=10.9.1.1 \
-  AVPN_DNS_ENABLED=1 \
-  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; dns_status' 2>&1)
-[[ $OUT == "up-nodns" ]] && pass "รันอยู่แต่ไม่มี dnsmasq จริง → up-nodns (ไม่โกหก)" || fail "dns_status=$OUT (ควรเป็น up-nodns)"
+  AVPN_DNS_ENABLED=1 AVPN_CLIENT_DNS=127.0.0.1 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh
+           # บังคับให้ dns_probe ล้มเหลวเสมอ (จำลอง "รันอยู่แต่ตอบไม่ได้")
+           dns_probe() { printf "%s" "nslookup"; return 1; }
+           dns_status' 2>&1)
+[[ $OUT == "up-nodns" ]] && pass "รันอยู่แต่ตอบ DNS ไม่ได้ → up-nodns (ไม่โกหก)" || fail "dns_status=$OUT (ควรเป็น up-nodns)"
 OUT=$(PATH="$TMPL:$PATH" AVPN_DNS_ENABLED=0 AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 \
   AVPN_OVPN_SERVER_IP2=10.9.1.1 \
   bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; dns_status' 2>&1)
