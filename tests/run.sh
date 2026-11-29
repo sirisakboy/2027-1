@@ -459,7 +459,7 @@ done
 
 # CLI ต้องทำงานได้โดยไม่ต้องมีจอ
 OUT=$(cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --version 2>&1)
-[[ $OUT == *"arena-proxy 1.0.0"* ]] && pass "--version ตอบถูก" || fail "--version ผิด: $OUT"
+[[ $OUT == *"arena-proxy 1.1.0"* ]] && pass "--version ตอบถูก" || fail "--version ผิด: $OUT"
 OUT=$(cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --cli status 2>&1)
 [[ $OUT == *"ปิดอยู่"* || $OUT == *"เปิด"* ]] && pass "--cli status ทำงาน" || fail "--cli status: $OUT"
 # apply/off ต้องไม่พังเมื่อไม่มี gsettings (แซนด์บ็อกซ์)
@@ -745,6 +745,76 @@ grep -q -- "--doctor" "$PXY" && pass "มีตัวเลือก --doctor" |
 grep -q -- "--safe-off" "$PXY" && pass "มีตัวเลือก --safe-off" || fail "ไม่มี --safe-off"
 grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร์ตจริง" || fail "ไม่มี probe_port()"
 
+
+
+group "doctor — ต้องไม่เตือนหลอก + --fix ต้องซ่อมได้"
+# ──────────────────────────────────────────────────────────────────────────────
+SH="$ROOT/tools/proxy-gui/arena-proxy.sh"
+
+# 🐞 บั๊กจริงที่ผู้ใช้เจอ: fc-cache -n ไม่มีใน Debian/Kali → usage มีคำว่า "error"
+#    แล้ว grep จับได้ → ขึ้น "fontconfig มี error" ทั้งที่ปกติ
+# ต้องไม่มี "คำสั่ง" fc-cache -n ที่รันจริง (คอมเมนต์อธิบายบั๊กมีได้)
+if grep -vE '^\s*#' "$SH" | grep -q 'fc-cache[[:space:]]\+-n'; then
+  fail "ยังรัน fc-cache -n (ไม่มีจริง → เตือนหลอก)"
+else
+  pass "ไม่รัน fc-cache -n แล้ว (คอมเมนต์อธิบายบั๊กยังอยู่)"
+fi
+grep -q "error-on-no-fonts\|ไม่มีจริงใน Debian" "$SH" \
+  && pass "มีคอมเมนต์อธิบายบั๊กกันกลับมา" || fail "ไม่มีคำอธิบายบั๊ก"
+
+# ต้องตรวจจากไฟล์แคชจริง
+grep -q "fontconfig\"" "$SH" && pass "ตรวจแคชฟอนต์จากโฟลเดอร์จริง" || fail "ไม่ตรวจแคช"
+grep -q '\-type f -size 0' "$SH" && pass "จับไฟล์แคชขนาด 0 ไบต์" || fail "ไม่จับไฟล์ 0 ไบต์"
+
+# จำลองสถานการณ์จริง 4 แบบ
+DG="$WORK/dg"
+_mk() { rm -rf "$DG"; mkdir -p "$DG/.config/arena-proxy" "$DG/.cache/fontconfig"
+  printf '{"host":"100.65.200.33","port":8080,"kind":"http","enabled":false}\n' \
+    > "$DG/.config/arena-proxy/config.json"; }
+_DOC() { HOME="$DG" bash "$SH" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+
+# (1) แคชปกติ → ต้องไม่เตือน fontconfig
+_mk; printf 'x' > "$DG/.cache/fontconfig/a-le64.cache-1"
+OUT="$(_DOC)"
+[[ $OUT == *"แคชฟอนต์: 1 ไฟล์"* ]] && pass "แคชปกติ → รายงานปกติ" || fail "แคชปกติถูกมองว่าผิด: $OUT"
+[[ $OUT != *"fontconfig มี error"* ]] && pass "ไม่ขึ้น 'fontconfig มี error' หลอกอีก" || fail "ยังเตือนหลอก"
+
+# (2) ไฟล์ 0 ไบต์ → ต้องจับได้
+_mk; : > "$DG/.cache/fontconfig/broken-le64.cache-1"
+OUT="$(_DOC)"
+[[ $OUT == *"0 ไบต์"* ]] && pass "จับไฟล์แคชเสีย (0 ไบต์) ได้" || fail "ไม่จับไฟล์เสีย"
+
+# (3) enabled=false + ไม่มีอะไรฟัง → ต้องไม่พูดว่า 'เน็ตจะพัง' แบบเกินจริง
+_mk
+OUT="$(_DOC)"
+[[ $OUT == *"ยังไม่ได้เปิดใช้"* ]] && pass "แยกเคส enabled=false (ไม่พังตอนนี้)" || fail "แยกเคสไม่ได้: $OUT"
+[[ $OUT == *"ไม่ใช่เครื่องนี้"* ]] && pass "บอกได้ว่า IP ไม่ใช่ localhost" || fail "ไม่บอก IP ปลายทาง"
+[[ $OUT == *"1080"* ]] && pass "สแกนหาพอร์ต proxy ที่มีอยู่จริง" || fail "ไม่สแกนหาพอร์ต"
+
+# (4) enabled=true + ไม่มีอะไรฟัง → ต้องเตือนแรง + แนะ --safe-off
+_mk; printf '{"host":"127.0.0.1","port":9,"kind":"http","enabled":true}\n' \
+  > "$DG/.config/arena-proxy/config.json"
+OUT="$(_DOC)"
+[[ $OUT == *"safe-off"* ]] && pass "enabled=true แต่ proxy ตาย → แนะ --safe-off" || fail "ไม่แนะนำ safe-off"
+
+# ── --fix ──
+grep -q "fix_cmd()" "$SH" && pass "มี --fix" || fail "ไม่มี --fix"
+_mk; : > "$DG/.cache/fontconfig/broken-le64.cache-1"
+OUT="$(HOME="$DG" bash "$SH" --fix --yes 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ล้างแคชฟอนต์"* ]] && pass "--fix ล้างแคชที่เสีย" || fail "--fix ไม่ล้างแคช: $OUT"
+[[ ! -d $DG/.cache/fontconfig ]] || [[ -z "$(find "$DG/.cache/fontconfig" -type f 2>/dev/null)" ]] \
+  && pass "--fix ลบไฟล์เสียจริง" || fail "--fix ไม่ได้ลบไฟล์"
+
+# --fix ต้องปลด proxy ที่ค้างเมื่อสั่ง --yes
+_mk; printf '{"host":"127.0.0.1","port":9,"kind":"http","enabled":true}\n' \
+  > "$DG/.config/arena-proxy/config.json"
+HOME="$DG" bash "$SH" --fix --yes >/dev/null 2>&1
+grep -q '"enabled": *false' "$DG/.config/arena-proxy/config.json" \
+  && pass "--fix --yes ปลด proxy ที่ค้างแล้ว" || fail "--fix ไม่ปลด proxy"
+
+# ไม่มี fc-cache ในเครื่องนี้ → ต้องไม่ crash
+OUT="$(HOME="$DG" bash "$SH" --fix --yes 2>&1)"
+[[ $OUT != *Traceback* ]] && pass "--fix ไม่ crash แม้ไม่มี fc-cache" || fail "--fix crash"
 
 group "arena-proxy — สำรองค่าเดิม + คืนค่าอัตโนมัติ"
 # ──────────────────────────────────────────────────────────────────────────────
