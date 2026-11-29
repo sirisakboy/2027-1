@@ -56,7 +56,18 @@ jobs:
 
       - name: Unit tests (กฎ proxy)
         working-directory: android/arena-proxy-wifi
-        run: gradle --no-daemon testDebugUnitTest
+        run: |
+          set +e
+          gradle --no-daemon --stacktrace testDebugUnitTest > /tmp/gradle.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::gradle failed rc=$rc"
+            grep -E "^e: |error:|FAILURE|Could not|Unresolved" /tmp/gradle.log \
+              | head -12 | while IFS= read -r l; do echo "::error::${l:0:350}"; done
+            echo "::error::TAIL $(tail -6 /tmp/gradle.log | tr '\n' '|' | cut -c1-350)"
+          fi
+          tail -20 /tmp/gradle.log
+          exit "$rc"
 
       - name: Build APK (debug)
         working-directory: android/arena-proxy-wifi
