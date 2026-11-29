@@ -530,6 +530,32 @@ def test_gui():
     eq("ค่า IP เริ่มต้นเข้า widget จริง", app.ip_entry.get(), app.state.host)
     eq("ค่า Port เริ่มต้นเข้า widget จริง", str(app.port_entry.get()), str(app.state.port))
 
+    group("13b. GUI — ปุ่มต้องมีสี ไม่ใช่ขาวโพลน (บั๊ก ttk+clam ที่เจอบน Kali จริง)")
+
+    # ttk.Button ภายใต้ธีม clam ไม่ยอมใช้ background → ปุ่มขาวในภาพหน้าจอจริง
+    # จึงต้องเป็น tk.Button ที่คุมสีได้ และต้องตั้ง bg/fg/activebackground ครบ
+    for name, btn in (
+        ("Apply", app.apply_btn),
+        ("ปิด (OFF)", app.off_btn),
+        ("Sync from Firefox", app.sync_btn),
+        ("ทดสอบ", app.test_btn),
+    ):
+        cls = type(btn).__name__
+        ok(f"ปุ่ม {name} เป็น tk.Button (ไม่ใช่ ttk ที่ดื้อสี)", cls == "Button", cls)
+        bg = str(btn.cget("bg") or btn.cget("background") or "")
+        ok(f"ปุ่ม {name} มีพื้นสีเข้ม ไม่ใช่ default ขาว", bg.startswith("#") and bg != "", f"bg={bg!r}")
+        abg = str(btn.cget("activebackground") or "")
+        ok(f"ปุ่ม {name} มีสีตอนชี้ (ไม่กลับเป็นขาว)", abg.startswith("#"), f"activebackground={abg!r}")
+        ok(f"ปุ่ม {name} ไม่มีขอบเทาขาว", str(btn.cget("relief")) == "flat", str(btn.cget("relief")))
+    ok("ปุ่ม Apply ใช้สีเน้น (accent)", app.apply_btn.cget("bg") == gui.C_ACCENT,
+       str(app.apply_btn.cget("bg")))
+    # กันการถอยกลับไปใช้ ttk.Button ในแถบปุ่ม
+    src = (HERE.parent / "arena_proxy_gui.py").read_text(encoding="utf-8")
+    ok("ไม่มี ttk.Button ในแถบปุ่มหลัก", "ttk.Button(bar" not in src)
+    ok("มี helper _mk_button", "def _mk_button" in src)
+    ok("มีสไตล์ปุ่มแบบ map() ครบสถานะ (สำรองสำหรับ ttk อื่น)",
+       'st.map(' in src and "pressed" in src)
+
     group("14. GUI — ปุ่ม Sync from Firefox")
 
     # ไม่มีโปรไฟล์ → ต้องบอกให้ชัด ไม่ใช่เงียบ
@@ -656,6 +682,14 @@ def test_gui():
     wait_for(root7, app7, ("เชื่อมต่อไม่ได้", "เชื่อมต่อ TCP"))
     ok("ทดสอบพอร์ตปิด → บอกว่าเชื่อมต่อไม่ได้",
        "เชื่อมต่อไม่ได้" in app7.log_txt.content, app7.log_txt.content[:300])
+    # ผู้ใช้เห็นแค่ "[Errno 111] Connection refused" แล้วไม่รู้ต้องทำอะไร
+    ok("อธิบาย Connection refused เป็นภาษาไทย ไม่ปล่อย error ดิบ",
+       "ปฏิเสธการเชื่อมต่อ" in app7.log_txt.content, app7.log_txt.content[-400:])
+    ok("บอกว่าไม่มีโปรแกรมฟังพอร์ตนี้ (ตรวจก่อนยิง)",
+       "ไม่มีโปรแกรมไหนฟังพอร์ต" in app7.log_txt.content, app7.log_txt.content[-500:])
+    ok("บอกว่าปุ่มนี้ทดสอบ proxy ไม่ใช่ VPN", "ไม่ใช่ตัว VPN" in app7.log_txt.content)
+    ok("ให้ทางแก้ที่ทำได้จริง", "เปิดโปรแกรม proxy" in app7.log_txt.content)
+    ok("ไม่โชว์ Errno ดิบเป็นข้อความหลัก", "[Errno 111]" not in app7.log_txt.content)
 
     group("19. GUI — ต้องไม่ตายเมื่อระบบภายนอกพัง")
     root8, app8 = make_app()
@@ -692,6 +726,16 @@ def test_font_fallback() -> None:
        "sirisakboy/thai-font" in src)
     ok("มี fallback ภาษาอังกฤษเมื่อไม่มีฟอนต์ไทย", 'TH = thai_available()' in src)
     ok("แคชฟอนต์ (ไม่สร้างซ้ำทุกบรรทัด)", "_FCACHE" in src)
+
+    # ── Thai shaping: PIL เองไม่ทำ → สระ/วรรณยุกต์ซ้อนกัน (บั๊กจริงในภาพตัวอย่าง) ──
+    ok("ใช้ HarfBuzz จัดรูปอักษรไทย (optional)", "uharfbuzz" in src and "def shape_runs" in src)
+    ok("แบ่ง run ตามฟอนต์ ไม่สลับกลางคำ", "def shape_runs" in src and "_sym_only" in src)
+    ok("ฟอนต์ไทยใช้ทั้งคำละติน (ขนาดไม่กระโดด)",
+       "_font_has(FONT_R, ch)" in src)
+    ok("เลือกฟอนต์ Regular ไม่ใช่ Bold Italic",
+       "_style_rank" in src and "italic" in src)
+    ok("ถอยไปวาดแบบไม่มี shaping ได้ถ้าไม่มี uharfbuzz",
+       "_HAS_HB" in src and "if not _HAS_HB" in src)
 
     # ทดสอบ logic จริงด้วยฟอนต์ที่มีอยู่ในเครื่อง (DejaVu)
     try:

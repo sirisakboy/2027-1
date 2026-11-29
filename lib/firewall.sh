@@ -69,6 +69,8 @@ fw_apply() {
   fi
   local egress
   egress="$(fw_egress_if)"
+  # จำเป็น: AVPN_EGRESS_IF มักว่าง (common.sh ตั้งเป็น "") ทำให้กฎ -o "" ล้มเหลวเงียบ ๆ
+  export AVPN_EGRESS_IF="$egress"
   [[ -n $egress ]] || die "ตรวจการ์ดเครือข่ายขาออกไม่ได้ — ตั้ง AVPN_EGRESS_IF"
   info "การ์ดขาออก (NAT): $egress"
 
@@ -129,7 +131,96 @@ fw_apply() {
   # สร้าง subnet อุโมงค์รับขาเข้า (กรณี service สตาร์ทก่อน wg)
   fw_rule_i INPUT -i "tun+" -p "$AVPN_OVPN_PROTO" --dport "$AVPN_OVPN_PORT" -j ACCEPT
 
-  ok "ไฟร์วอลล์ + NAT พร้อมใช้งาน"
+  fw_mss_clamp
+  fw_tcp_mtu_probing
+  ok "ไฟร์วอลล์ + NAT + MTU/MSS พร้อมใช้งาน"
+}
+
+# ---------- MTU / MSS: แก้ "โหลดเร็วแล้วขาด ต้องกดโหลดต่อทุก 2-5 วิ" ----------
+# อาการนี้คือ PMTU blackhole: แพ็กเก็ตใหญ่ (เวลาโหลดเต็มสปีด) ถูกทิ้งกลางทาง
+# แล้วไม่มีใครส่ง ICMP "fragmentation needed" กลับมา (คลาวด์/4G/PPPoE ทิ้ง ICMP บ่อย)
+# ฝั่งที่รับผลคือ TCP: ส่งข้อมูลแล้วไม่ถึง ไม่มี ACK → ค้างแล้ว timeout → เบราว์เซอร์ขึ้น "ขาดการเชื่อมต่อ"
+#
+# แก้ 3 ชั้น:
+#   1) clamp MSS ของ SYN ขาเข้า tunnel (client→server) ให้พอดี MTU อุโมงค์
+#      — สำคัญสุด: ถ้า client ประกาศ MSS 1460 แล้วเราส่ง 1460 เข้าอุโมงค์ที่ MTU 1420 มันจะหาย
+#   2) clamp MSS ขาออกขึ้น uplink ให้พอดี MTU การ์ดจริง (PPPoE 1492 / GCP 1460 / 4G 1400)
+#   3) เปิด TCP MTU probing ฝั่งเซิร์ฟเวอร์ เพื่อให้ TCP ปรับ MTU เองได้แม้ไม่มี ICMP
+
+# MTU ที่ปลอดภัยจริงของ uplink (การ์ดขาออก) — ห้ามใช้ AVPN_MTU ของ tunnel ตรง ๆ
+fw_egress_mtu() {
+  local ifc mtu
+  ifc="$(fw_egress_if 2>/dev/null || true)"
+  if [[ -n $ifc ]]; then
+    mtu="$(cat "/sys/class/net/$ifc/mtu" 2>/dev/null || true)"
+    if [[ $mtu =~ ^[0-9]+$ ]]; then
+      printf '%s' "$mtu"
+      return 0
+    fi
+  fi
+  printf '1500'
+}
+
+# MSS = MTU - 40 (IPv4 20 + TCP 20) · ต่ำสุด 536 ตาม RFC 879, ใช้งานจริงไม่ต่ำกว่า 1200
+fw_mss_from_mtu() {
+  local mtu=${1:-1420} mss
+  [[ $mtu =~ ^[0-9]+$ ]] || mtu=1420
+  mss=$((mtu - 40))
+  ((mss < 1200)) && mss=1200
+  ((mss > 1460)) && mss=1460
+  printf '%s' "$mss"
+}
+
+fw_mss_clamp() {
+  if ! is_true "${AVPN_MSS_CLAMP:-1}"; then
+    info "ปิด MSS clamping ตามการตั้งค่า (AVPN_MSS_CLAMP=0)"
+    return 0
+  fi
+  local egress tmtu tmss emtu emss
+  egress="$(fw_egress_if 2>/dev/null || true)"
+  tmtu="${AVPN_MTU:-1420}"
+  tmss="$(fw_mss_from_mtu "$tmtu")"
+  emtu="$(fw_egress_mtu)"
+  emss="$(fw_mss_from_mtu "$emtu")"
+
+  # 1) ขาเข้าอุโมงค์: client ส่งมา → ดัด MSS ให้พอดีอุโมงค์ (ทั้งขาไป client และขาไปเซิร์ฟเวอร์)
+  #    ใช้ --set-mss ค่าคงที่ ไม่ใช้ clamp-mss-to-pmtu เพราะ PMTU บนเครื่องเซิร์ฟเวอร์
+  #    มักเห็น MTU 1500 ของการ์ด จึง "ไม่ clamp" เลยทั้งที่อุโมงค์เล็กกว่า
+  fw_rule_i POSTROUTING -t mangle -o "$AVPN_WG_IF" -p tcp -m tcp \
+    --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$tmss" 2>/dev/null || true
+  fw_rule_i POSTROUTING -t mangle -o "tun+" -p tcp -m tcp \
+    --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$tmss" 2>/dev/null || true
+  # ขาเข้า: แพ็กเก็ตที่ client ส่งมาแล้วออก uplink ก็ต้องไม่ใหญ่กว่านี้อีก
+  if [[ -n $egress ]]; then
+    fw_rule_i POSTROUTING -t mangle -o "$egress" -p tcp -m tcp \
+      --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$emss" 2>/dev/null || true
+    # SYN-ACK ที่วิ่งเข้อุโมงค์ (server→client ขา return) ต้องถูกดัดด้วย
+    fw_rule_i FORWARD -t mangle -o "$AVPN_WG_IF" -p tcp -m tcp \
+      --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$tmss" 2>/dev/null || true
+    fw_rule_i FORWARD -t mangle -o "tun+" -p tcp -m tcp \
+      --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$tmss" 2>/dev/null || true
+  else
+    warn "ตรวจการ์ดขาออกไม่ได้ — ข้าม MSS clamp ฝั่ง uplink (จะเจอโหลดขาดเป็นช่วง ๆ)"
+  fi
+
+  ok "MSS clamp: tunnel MTU $tmtu → MSS $tmss · uplink MTU $emtu → MSS $emss"
+  return 0
+}
+
+# TCP MTU probing: ให้ TCP ลด MTU เองได้แม้ไม่มี ICMP (ตัวช่วยชั้นที่ 3)
+fw_tcp_mtu_probing() {
+  local val prev
+  prev="$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || echo 0)"
+  [[ $prev == 2 ]] && return 0
+  if sys_write /etc/sysctl.d/99-arena-vpn-mtu.conf 644 <<'EOF' 2>/dev/null; then
+# Arena VPN: เปิด TCP MTU probing เพื่อกัน "โหลดค้าง" เมื่อ ICMP ถูกทิ้ง
+# 1 = เปิดเมื่อเจอ blackhole · 2 = เปิดตลอด (ปลอดภัยและได้ผลกว่า)
+net.ipv4.tcp_mtu_probing = 2
+net.ipv4.tcp_base_mss = 1024
+EOF
+    sysctl -q -p /etc/sysctl.d/99-arena-vpn-mtu.conf 2>/dev/null || true
+    [[ -w /proc/sys/net/ipv4/tcp_mtu_probing ]] && ok "เปิด TCP MTU probing (กันโหลดค้างเมื่อ ICMP หาย)"
+  fi
 }
 
 fw_save() {
@@ -157,7 +248,7 @@ TimeoutStartSec=60
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemd_available && svc enable arena-vpn-firewall
+  systemd_available && svc enable arena-vpn-firewall || true
   if [[ ${EUID:-$(id -u)} -eq 0 ]] || is_true "${AVPN_ALLOW_NONROOT:-0}"; then
     ok "บันทึกกฎไฟร์วอลล์ + เปิดใช้ตอนบูตแล้ว"
   fi

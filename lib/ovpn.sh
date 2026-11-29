@@ -199,19 +199,46 @@ ovpn_server_conf_text() {
   mask="255.255.255.0"
   # DNS ใน tunnel ชี้ dnsmasq ที่ฟังอยู่ (10.8.0.1) — ใช้ได้ทั้ง 2 อินสแตนซ์
   dns="${AVPN_WG_SERVER_IP}"
+  # DNS สำรอง: ถ้า dnsmasq ในอุโมงค์ตาย client ยังพอใช้งานได้
+  dns_fallback="$(printf '%s' "$AVPN_DNS_UPSTREAMS" | awk '{print $2}')"
+  [[ -n $dns_fallback ]] || dns_fallback="1.1.1.1"
+  # block-outside-dns = คำสั่งเฉพาะ Windows (กัน DNS รั่ว) — client อื่นไม่สนใจ
+  # ปิดได้ด้วย AVPN_OVPN_BLOCK_OUTSIDE_DNS=0 ถ้า Windows รุ่นเก่ามีปัญหา
+  block_outside_dns="# (block-outside-dns ปิดอยู่ตามการตั้งค่า)"
+  is_true "${AVPN_OVPN_BLOCK_OUTSIDE_DNS:-1}" && block_outside_dns='push "block-outside-dns"'
+
+  # ── MTU / MSS: หัวใจของอาการ "โหลดเร็วแล้วขาด ต้องกดโหลดต่อทุก 2-5 วิ" ──
+  # OpenVPN default tun-mtu = 1500 ซึ่งใหญ่กว่า MTU ของอุโมงก์จริง (ปกติ 1500-80=1420)
+  # client จึงส่งแพ็กเก็ต 1500 เข้าไป → ถูกทิ้ง → TCP ค้าง → เบราว์เซอร์ขึ้นขาดการเชื่อมต่อ
+  #   tun-mtu      = MTU ของ TUN ฝั่งเซิร์ฟเวอร์ (ให้พอดีเส้นทางจริง)
+  #   mssfix       = ดัด MSS ของ SYN ให้พอดี (1500 - IP/UDP/OpenVPN overhead)
+  #   fragment 0   = ไม่แยกแพ็กเก็ต (แยกแล้วช้ากว่าและพังกับบาง client)
+  local ovpn_mtu mssfix
+  ovpn_mtu="${AVPN_MTU:-1420}"
+  [[ $ovpn_mtu =~ ^[0-9]+$ ]] || ovpn_mtu=1420
+  # mssfix ต้องเล็กกว่า tun-mtu หัก overhead; OpenVPN รับ mssfix เป็นค่า MSS ตรง ๆ (ไม่ใช่ MTU)
+  mssfix=$((ovpn_mtu - 40))
+  ((mssfix < 1200)) && mssfix=1200
   cat <<EOF
 # จัดการโดย Arena VPN — $name
 port ${port}
 proto ${proto}
 dev tun-${proto}
 topology subnet
+tun-mtu ${ovpn_mtu}
+mssfix ${mssfix}
+fragment 0
 server ${net%/*} ${mask}
 ifconfig-pool ${net%.*}.200 ${net%.*}.250 ${mask}
 ifconfig-pool-persist ${OVPN_LOG_DIR}/ipp-${proto}.txt
 push "redirect-gateway def1 bypass-dhcp"
+# บอก client ว่า MTU ของอุโมงก์คือเท่าไร — client ที่เคารพค่านี้จะไม่ส่งแพ็กเก็ตใหญ่เกิน
+push "tun-mtu ${ovpn_mtu}"
 push "route ${AVPN_WG_NET%/*} 255.255.255.0"
 push "dhcp-option DNS ${dns}"
-push "block-outside-dns"
+# fallback: ถ้า dnsmasq ในอุโมงค์ตาย client จะยังแก้ DNS ได้
+push "dhcp-option DNS ${dns_fallback}"
+${block_outside_dns}
 keepalive 10 60
 client-to-client
 max-clients ${AVPN_MAX_CLIENTS}

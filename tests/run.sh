@@ -472,7 +472,215 @@ grep -q "export http_proxy='http://10.9.9.9:3128'" "$WORK/proxyhome/.config/aren
 grep -q "unset http_proxy" "$WORK/proxyhome/.config/arena-proxy/env.sh" \
   && pass "--cli off เปลี่ยนเป็น unset" || fail "--cli off ไม่ทำงาน"
 
-# ชุดเทสต์ของ GUI เอง (174 checks)
+
+# ==============================================================================
+group "DNS — regression: บั๊ก server=…cache-size ต่อบรรทัดกัน (ทำให้ dnsmasq ไม่ start)"
+# ──────────────────────────────────────────────────────────────────────────────
+DNST="$WORK/dnst"
+mkdir -p "$DNST/dnsmasq.d"
+DNSENV() {
+  AVPN_DNS_CONF="$DNST/dnsmasq.d/arena-vpn.conf" \
+  AVPN_DNS_UNIT_DROPIN="$DNST/unit/arena-vpn.conf" \
+  AVPN_DNS_BLOCKLIST="$DNST/none.txt" \
+  AVPN_ALLOW_NONROOT=1 \
+  AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_OVPN_SERVER_IP2=10.9.1.1 \
+  AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1" \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; dns_write_conf; echo rc=$?' 2>&1
+}
+OUT=$(DNSENV)
+[[ $OUT == *"rc=10"* ]] && pass "dns_write_conf สร้างไฟล์ใหม่แล้วคืน rc=10" || fail "dns_write_conf: $OUT"
+CONF="$DNST/dnsmasq.d/arena-vpn.conf"
+[[ -f $CONF ]] && pass "มีไฟล์ config จริง" || fail "ไม่พบ $CONF"
+# บั๊กเดิม: server=1.1.1.1cache-size=1000
+if grep -qE '^server=[^ ]*(cache-size|domain-needed|bogus-priv)' "$CONF"; then
+  fail "ยังมีบรรทัด server= ต่อกับ directive อื่น" "$(grep -nE '^server=' "$CONF")"
+else
+  pass "ไม่มี server= ที่ต่อกับ directive อื่น (บั๊กเดิมหายแล้ว)"
+fi
+[[ $(grep -c '^server=' "$CONF") -eq 2 ]] && pass "มี server= ครบ 2 upstream" || fail "server= ไม่ครบ 2: $(grep -c '^server=' "$CONF")"
+grep -qx 'cache-size=1000' "$CONF" && pass "cache-size อยู่บรรทัดของตัวเอง" || fail "cache-size ผิดบรรทัด"
+grep -qx 'listen-address=127.0.0.1,10.8.0.1,10.9.0.1,10.9.1.1' "$CONF" \
+  && pass "listen-address ครอบ loopback + ทั้งสองอุโมงค์" || fail "listen-address: $(grep '^listen-address' "$CONF")"
+grep -qx 'bind-dynamic' "$CONF" && pass "ใช้ bind-dynamic (ทนต่ออุโมงก์ขึ้นช้า)" || fail "ไม่มี bind-dynamic"
+# ทั้งไฟล์ต้องไม่มีบรรทัดที่ยาวผิดปกติ (อาการของ newline หาย)
+if awk 'length($0) > 200 {exit 1}' "$CONF"; then pass "ไม่มีบรรทัดยาวผิดปกติ"; else fail "มีบรรทัดยาวเกิน 200 ตัว"; fi
+# เรียกซ้ำเมื่อไม่เปลี่ยน → rc=0 ไม่ restart ซ้ำ
+OUT=$(DNSENV)
+[[ $OUT == *"rc=0"* ]] && pass "เรียกซ้ำโดยไม่เปลี่ยน → rc=0 (ไม่ restart เปล่า)" || fail "เรียกซ้ำได้: $OUT"
+
+group "DNS — สถานะต้องไม่โกหก (service ตาย ≠ พร้อม)"
+TMPL="$WORK/tmpl"; mkdir -p "$TMPL"
+cat >"$TMPL/systemctl" <<'EOS'
+#!/usr/bin/env bash
+q=0
+for a in "$@"; do [[ $a == "--quiet" ]] && q=1; done
+case "$1" in
+  is-active)
+    if [[ -n ${FAKE_ACTIVE:-} ]]; then
+      ((q)) || echo active; exit 0
+    else
+      ((q)) || echo inactive; exit 3
+    fi ;;
+  *) exit 0 ;;
+esac
+EOS
+chmod +x "$TMPL/systemctl"
+OUT=$(PATH="$TMPL:$PATH" FAKE_ACTIVE="" AVPN_ALLOW_NONROOT=1 \
+  AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_OVPN_SERVER_IP2=10.9.1.1 \
+  AVPN_DNS_ENABLED=1 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh
+           dns_probe() { return 0; }   # แม้ DNS ตอบได้ ก็ต้องรายงานว่า service ตาย
+           dns_status' 2>&1)
+[[ $OUT == "down" ]] && pass "dnsmasq ตาย → dns_status=down (ไม่ใช่ up)" || fail "dns_status=$OUT (ควรเป็น down)"
+OUT=$(PATH="$TMPL:$PATH" FAKE_ACTIVE=1 AVPN_ALLOW_NONROOT=1 \
+  AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_OVPN_SERVER_IP2=10.9.1.1 \
+  AVPN_DNS_ENABLED=1 AVPN_CLIENT_DNS=127.0.0.1 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh
+           # บังคับให้ dns_probe ล้มเหลวเสมอ (จำลอง "รันอยู่แต่ตอบไม่ได้")
+           dns_probe() { printf "%s" "nslookup"; return 1; }
+           dns_status' 2>&1)
+[[ $OUT == "up-nodns" ]] && pass "รันอยู่แต่ตอบ DNS ไม่ได้ → up-nodns (ไม่โกหก)" || fail "dns_status=$OUT (ควรเป็น up-nodns)"
+OUT=$(PATH="$TMPL:$PATH" AVPN_DNS_ENABLED=0 AVPN_WG_SERVER_IP=10.8.0.1 AVPN_OVPN_SERVER_IP=10.9.0.1 \
+  AVPN_OVPN_SERVER_IP2=10.9.1.1 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; dns_status' 2>&1)
+[[ $OUT == "disabled" ]] && pass "ปิด DNS → dns_status=disabled" || fail "dns_status=$OUT"
+
+group "common.sh — svc() ต้องคืน rc จริง (ห้ามกลืน error)"
+cat >"$TMPL/systemctl" <<'EOS'
+#!/usr/bin/env bash
+exit 1
+EOS
+chmod +x "$TMPL/systemctl"
+if PATH="$TMPL:$PATH" bash -c 'source '"$ROOT"'/lib/common.sh; svc restart dnsmasq' >/dev/null 2>&1; then
+  fail "svc() คืน 0 ทั้งที่ systemctl ล้มเหลว"
+else
+  pass "svc() คืน rc≠0 เมื่อ systemctl ล้มเหลว"
+fi
+grep -q 'svc_try()' "$ROOT/lib/common.sh" && pass "มี svc_try() สำหรับจุดที่ข้าม error ได้" || fail "ไม่มี svc_try()"
+
+group "firewall — MSS clamp (สาเหตุ 'บางเว็บค้าง')"
+grep -q 'fw_mss_clamp()' "$ROOT/lib/firewall.sh" && pass "มี fw_mss_clamp()" || fail "ไม่มี fw_mss_clamp()"
+grep -q 'clamp-mss-to-pmtu' "$ROOT/lib/firewall.sh" && pass "clamp อุโมงค์ด้วย clamp-mss-to-pmtu" || fail "ไม่มี clamp-mss-to-pmtu"
+grep -q 'set-mss' "$ROOT/lib/firewall.sh" && pass "ตั้ง MSS ขาออกด้วย --set-mss" || fail "ไม่มี set-mss"
+grep -q 'fw_mss_clamp' <(grep -A 80 '^fw_apply()' "$ROOT/lib/firewall.sh") \
+  && pass "fw_apply เรียก fw_mss_clamp" || fail "fw_apply ไม่เรียก fw_mss_clamp"
+
+group "client config — DNS สำรอง + MTU"
+OUT=$(bash -c '
+  export AVPN_WG_SERVER_IP=10.8.0.1 AVPN_WG_PORT=51820 AVPN_MTU=1420
+  export AVPN_CLIENT_DNS=10.8.0.1 AVPN_DNS_ENABLED=1
+  export AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1"
+  export AVPN_STATE_DIR='"$WORK"'/wgstate AVPN_WG_KEY_DIR='"$WORK"'/wgkeys
+  source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/dns.sh; source '"$ROOT"'/lib/wg.sh
+  public_host() { echo 203.0.113.9; }
+  wg_server_pub() { echo "SERVERPUBKEY="; }
+  wg_render_client testpeer 10.8.0.2 "PRIVATEKEY=" 2>/dev/null' 2>&1)
+[[ $OUT == *"DNS = 10.8.0.1, 1.1.1.1"* ]] && pass "wg: DNS = อุโมงค์ + ตัวสำรอง" \
+  || fail "wg DNS: $(grep '^DNS' <<<"$OUT")"
+[[ $OUT == *"Endpoint = 203.0.113.9:51820"* ]] && pass "wg: Endpoint เป็น IP จริง" || fail "Endpoint: $(grep '^Endpoint' <<<"$OUT")"
+[[ $OUT == *"MTU"* ]] && pass "wg: มีคำใบ้ MTU" || fail "wg: ไม่มีคำใบ้ MTU"
+[[ $OUT == *"AllowedIPs = 0.0.0.0/0"* ]] && pass "wg: AllowedIPs = 0.0.0.0/0" || fail "AllowedIPs: $(grep '^AllowedIPs' <<<"$OUT")"
+OUT=$(bash -c '
+  source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/ovpn.sh 2>/dev/null
+  AVPN_OVPN_SERVER_IP=10.9.0.1 AVPN_CLIENT_DNS=10.9.0.1' 2>&1)
+grep -q 'dns_fallback' "$ROOT/lib/ovpn.sh" && pass "ovpn: มี DNS สำรอง" || fail "ovpn: ไม่มี DNS สำรอง"
+if grep -qE '^\s*(if|fi|then)\b' "$ROOT/lib/ovpn.sh" >/dev/null; then pass "ovpn: ไฟล์สคริปต์เป็น bash ปกติ"; fi
+# ต้องไม่มี bash keyword หลุดเข้าไปในเทมเพลต config
+grep -q 'block_outside_dns=' "$ROOT/lib/ovpn.sh" && pass "ovpn: block-outside-dns คำนวณใน bash ก่อน" || fail "ovpn: ไม่มี block_outside_dns"
+
+
+group "MTU/MSS — ต้นเหตุ 'ไฟล์ใหญ่โหลดขาด ต้องกดโหลดต่อทุก 2-5 วิ'"
+grep -q 'fw_mss_clamp()' "$ROOT/lib/firewall.sh" && pass "มี fw_mss_clamp()" || fail "ไม่มี fw_mss_clamp()"
+grep -q 'fw_egress_mtu()' "$ROOT/lib/firewall.sh" && pass "มี fw_egress_mtu() อ่าน MTU การ์ดจริง" || fail "ไม่มี fw_egress_mtu()"
+grep -q 'fw_mss_from_mtu()' "$ROOT/lib/firewall.sh" && pass "มี fw_mss_from_mtu() คำนวณ MSS" || fail "ไม่มี fw_mss_from_mtu()"
+grep -q 'fw_tcp_mtu_probing()' "$ROOT/lib/firewall.sh" && pass "มี fw_tcp_mtu_probing()" || fail "ไม่มี fw_tcp_mtu_probing()"
+# บั๊กเดิม: -o "" เพราะ AVPN_EGRESS_IF ว่าง
+if grep -qE 'fw_rule_i POSTROUTING -t mangle -o "\$AVPN_EGRESS_IF"' "$ROOT/lib/firewall.sh"; then
+  fail "ยังใช้ \$AVPN_EGRESS_IF ตรง ๆ ในกฎ mangle (ว่างได้ → -o \"\")"
+else
+  pass "ไม่ใช้ \$AVPN_EGRESS_IF ตรง ๆ ในกฎ mangle (กัน -o \"\")"
+fi
+grep -q 'export AVPN_EGRESS_IF="\$egress"' "$ROOT/lib/firewall.sh" && pass "fw_apply เซ็ต AVPN_EGRESS_IF ให้กฎที่ตามมา" || fail "fw_apply ไม่ได้เซ็ต AVPN_EGRESS_IF"
+
+# ทดสอบคำสั่งจริงด้วย stub iptables
+FWT="$WORK/fwt"; mkdir -p "$FWT"
+cat >"$FWT/iptables" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FWT_LOG"
+# จำลองของจริง: ชื่อการ์ดว่าง = error
+prev=""
+for a in "$@"; do
+  if [[ $prev == "-o" && -z $a ]]; then echo "Bad interface name" >&2; exit 2; fi
+  prev="$a"
+done
+exit 0
+EOS
+chmod +x "$FWT/iptables"
+export FWT_LOG="$WORK/fwt.log"
+: >"$FWT_LOG"
+PATH="$FWT:$PATH" AVPN_ALLOW_NONROOT=1 AVPN_MTU=1420 AVPN_WG_IF=wg0 AVPN_EGRESS_IF=eth0 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/firewall.sh; fw_mss_clamp' >/dev/null 2>&1
+grep -q -- '-o wg0 .*--set-mss 1380' "$FWT_LOG" && pass "อุโมงค์ได้ MSS 1380 (MTU 1420-40)" \
+  || fail "MSS อุโมงค์ผิด: $(grep mangle "$FWT_LOG" | head -2)"
+grep -q -- '-o eth0 .*--set-mss 1460' "$FWT_LOG" && pass "uplink ได้ MSS 1460 (การ์ด 1500)" \
+  || fail "MSS uplink ผิด: $(grep eth0 "$FWT_LOG")"
+grep -q -- '-o tun+ .*--set-mss 1380' "$FWT_LOG" && pass "ขา OpenVPN (tun+) ถูก clamp ด้วย" || fail "ไม่ clamp tun+"
+grep -q 'FORWARD -t mangle' "$FWT_LOG" && pass "clamp SYN-ACK ขา FORWARD ด้วย" || fail "ไม่ clamp FORWARD"
+if grep -qE -- '-o  ' "$FWT_LOG"; then fail "มีคำสั่ง -o ว่าง (บั๊กเดิม)"; else pass "ไม่มีคำสั่ง -o ว่าง"; fi
+
+# MTU ต่ำ: ต้องไม่ต่ำกว่า 1200
+: >"$FWT_LOG"
+PATH="$FWT:$PATH" AVPN_ALLOW_NONROOT=1 AVPN_MTU=900 AVPN_WG_IF=wg0 AVPN_EGRESS_IF=eth0 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/firewall.sh; fw_mss_clamp' >/dev/null 2>&1
+grep -q -- '--set-mss 1200' "$FWT_LOG" && pass "MTU 900 ถูกดันขึ้นเป็น MSS 1200 (ไม่ต่ำเกิน)" || fail "MSS ต่ำเกิน: $(grep -o 'set-mss [0-9]*' "$FWT_LOG" | head -2)"
+
+group "MTU — วัดจริงด้วย mtu_discover (ไม่เดา)"
+MTUT="$WORK/mtut"; mkdir -p "$MTUT"
+cat >"$MTUT/ping" <<'EOS'
+#!/usr/bin/env bash
+size=""; prev=""
+for a in "$@"; do [[ $prev == "-s" ]] && size=$a; prev=$a; done
+[[ -z $size ]] && size=56
+if (( size <= 1312 )); then exit 0; else exit 1; fi   # MTU จริง 1340
+EOS
+chmod +x "$MTUT/ping"
+OUT=$(PATH="$MTUT:$PATH" bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/probe.sh; mtu_discover 1.1.1.1' 2>&1)
+[[ $OUT == "1340" ]] && pass "mtu_discover หา MTU 1340 เจอ (binary search)" || fail "mtu_discover คืน '$OUT' (ควรเป็น 1340)"
+OUT=$(PATH="$MTUT:$PATH" AVPN_MTU=1420 bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/probe.sh; mtu_findings 1.1.1.1' 2>&1)
+[[ $OUT == fail*1340* ]] && pass "mtu_findings เตือน MTU ตั้งสูงกว่าจริง" || fail "mtu_findings: $OUT"
+grep -q 'cmd_mtu()' "$ROOT/lib/probe.sh" && pass "มี cmd_mtu()" || fail "ไม่มี cmd_mtu()"
+grep -q 'mtu) load_env; cmd_mtu' "$ROOT/arena-vpn" && pass "arena-vpn มีคำสั่ง mtu" || fail "arena-vpn ไม่มีคำสั่ง mtu"
+grep -q 'doctor_check_mtu' "$ROOT/lib/doctor.sh" && pass "doctor ตรวจ MTU" || fail "doctor ไม่ตรวจ MTU"
+
+group "OpenVPN — tun-mtu/mssfix (เดิมไม่มีเลย → โหลดขาด)"
+OVC=$(AVPN_ALLOW_NONROOT=1 AVPN_MTU=1420 AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1" \
+  AVPN_WG_SERVER_IP=10.8.0.1 AVPN_WG_NET=10.8.0.0/24 AVPN_OVPN_NET=10.9.0.0/24 \
+  AVPN_OVPN_NET2=10.9.1.0/24 AVPN_OVPN_PORT=443 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/ovpn.sh; ovpn_server_conf_text tcp' 2>/dev/null)
+grep -qx 'tun-mtu 1420' <<<"$OVC" && pass "มี tun-mtu ในไฟล์ server" || fail "ไม่มี tun-mtu: $(grep -i mtu <<<"$OVC")"
+grep -qx 'mssfix 1380' <<<"$OVC" && pass "มี mssfix 1380" || fail "ไม่มี mssfix ถูกต้อง"
+grep -qx 'fragment 0' <<<"$OVC" && pass "ปิด fragment (เร็วกว่า/เข้ากันได้กว่า)" || fail "ไม่มี fragment 0"
+grep -qx 'push "tun-mtu 1420"' <<<"$OVC" && pass "push tun-mtu ให้ client" || fail "ไม่ push tun-mtu"
+if grep -qE '^\s*(if|then|fi)\b' <<<"$OVC"; then fail "มี bash keyword หลุดในไฟล์ OpenVPN"; else pass "ไม่มี bash keyword หลุดในไฟล์ config"; fi
+OVC2=$(AVPN_ALLOW_NONROOT=1 AVPN_MTU=1360 AVPN_DNS_UPSTREAMS="9.9.9.9 1.1.1.1" \
+  AVPN_WG_SERVER_IP=10.8.0.1 AVPN_WG_NET=10.8.0.0/24 AVPN_OVPN_NET=10.9.0.0/24 \
+  AVPN_OVPN_NET2=10.9.1.0/24 AVPN_OVPN_PORT=443 \
+  bash -c 'source '"$ROOT"'/lib/common.sh; source '"$ROOT"'/lib/ovpn.sh; ovpn_server_conf_text tcp' 2>/dev/null)
+grep -qx 'tun-mtu 1360' <<<"$OVC2" && grep -qx 'mssfix 1320' <<<"$OVC2" \
+  && pass "MTU 1360 → mssfix 1320 (ปรับตาม config)" || fail "MTU 1360 ไม่ปรับ: $(grep -iE 'mtu|mssfix' <<<"$OVC2")"
+
+group "probe.sh — ตรวจ config ฝั่ง client"
+[[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"
+grep -q 'cmd_probe()' "$ROOT/lib/probe.sh" && pass "มี cmd_probe()" || fail "ไม่มี cmd_probe()"
+grep -q 'SERVER-IP' "$ROOT/lib/probe.sh" && pass "ตรวจ Endpoint ที่ยังเป็น SERVER-IP" || fail "ไม่ตรวจ SERVER-IP"
+grep -q 'probe) cmd_probe' "$ROOT/arena-vpn" && pass "arena-vpn มีคำสั่ง probe" || fail "arena-vpn ไม่มี probe"
+grep -q 'dns) ' "$ROOT/arena-vpn" && pass "arena-vpn มีคำสั่ง dns" || fail "arena-vpn ไม่มี dns"
+grep -q 'dns fix-conf' "$ROOT/arena-vpn" && pass "มี dns fix-conf ในคำอธิบาย" || fail "ไม่มี dns fix-conf"
+grep -q 'probe.sh' "$ROOT/lib/doctor.sh" && pass "doctor ใช้ probe.sh" || fail "doctor ไม่ใช้ probe.sh"
+grep -q 'doctor_check_dns' "$ROOT/lib/doctor.sh" && pass "doctor ตรวจ DNS เชิงลึก" || fail "doctor ไม่ตรวจ DNS"
+[[ $(grep -c '^doctor_check_dns()' "$ROOT/lib/doctor.sh") -eq 1 ]] && pass "doctor_check_dns ประกาศครั้งเดียว" || fail "doctor_check_dns ซ้ำ"
+
+# ชุดเทสต์ของ GUI เอง
 if python3 "$ROOT/tools/proxy-gui/tests/test_gui.py" >"$WORK/gui.log" 2>&1; then
   GN=$(sed -n 's/^RESULT pass=\([0-9]*\) fail=.*/\1/p' "$WORK/gui.log" | tail -1)
   pass "ชุดเทสต์ GUI ผ่านทั้งหมด ($GN checks)"

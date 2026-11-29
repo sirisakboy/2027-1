@@ -81,16 +81,34 @@ systemd_available() {
 }
 
 # รัน service command; ถ้าไม่มี systemd จะคืนค่า 0 แบบ no-op (container/LXC)
+# เรียก systemctl — **คืน exit code จริง** เพื่อให้ผู้เรียกตรวจได้
+# (เดิมใช้ `|| true` ทำให้ dnsmasq restart ล้มเหลวแล้วยังขึ้น "✔ พร้อม"
+#  ซึ่งเป็นสาเหตุของอาการ "บอกว่าตั้งค่าดี แต่ใช้ไม่ได้")
 svc() {
   local action="$1"; shift
-  systemd_available || return 0
-  [[ ${EUID:-$(id -u)} -eq 0 ]] || return 0
-  systemctl "$action" "$@" 2>&1 | sed 's/^/    /' >&2 || true
+  if ! systemd_available; then
+    return 0
+  fi
+  if [[ ${EUID:-$(id -u)} -ne 0 ]] && ! is_true "${AVPN_ALLOW_NONROOT:-0}"; then
+    return 0
+  fi
+  local out rc
+  out="$(systemctl "$action" "$@" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" | sed 's/^/    /' >&2
+  return $rc
 }
 
+# เหมือน svc() แต่ "ไม่สนใจผล" — ใช้กับคำสั่งที่ล้มเหลวได้ตามปกติ
+svc_try() {
+  svc "$@" || true
+}
+
+# คืน 0 = ทำงาน · 1 = ไม่ทำงาน · 2 = ตรวจไม่ได้
+# (เดิมคืน 0 เมื่อ "ตรวจไม่ได้" ทำให้ดูเหมือน service ทำงานทั้งที่ไม่มี systemd)
 svc_active() {
-  systemd_available || return 0
-  [[ ${EUID:-$(id -u)} -eq 0 ]] || return 0
+  systemd_available || return 2
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || is_true "${AVPN_ALLOW_NONROOT:-0}" || return 2
   systemctl is-active --quiet "$1" 2>/dev/null
 }
 
