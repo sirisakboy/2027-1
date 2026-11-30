@@ -80,14 +80,21 @@ jobs:
           [ -n "$VER" ] || { echo "::error::อ่าน versionName ไม่ได้"; exit 1; }
           PKG=$(grep -m1 'applicationId' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
 
+          # สองชื่อไฟล์:
+          #   NAME  = มีเวอร์ชัน → เก็บถาวรของ release นั้น
+          #   STABLE = ชื่อคงที่ → ลิงก์ยาวไม่เปลี่ยนแม้ออกเวอร์ชันใหม่
+          #            (ถ้าใช้แค่ NAME ลิงก์จะพังทันทีที่ versionName ขึ้น 1.1.0)
           NAME="arena-proxy-wifi-${VER}.apk"
+          STABLE="arena-proxy-wifi-latest.apk"
           cp "$APK" "/tmp/$NAME"
-          ( cd /tmp && sha256sum "$NAME" > SHA256SUMS.txt )
+          cp "$APK" "/tmp/$STABLE"
+          ( cd /tmp && sha256sum "$NAME" "$STABLE" > SHA256SUMS.txt )
 
           {
             echo "VER=$VER"
             echo "PKG=$PKG"
             echo "NAME=$NAME"
+            echo "STABLE=$STABLE"
             echo "TAG=android-v${VER}"
             echo "APKSIZE=$(stat -c%s "/tmp/$NAME")"
           } >> "$GITHUB_ENV"
@@ -130,16 +137,19 @@ jobs:
             gh release create "$TAG" --title "Arena Proxy Wifi ${VER}" \
               --notes-file "$NOTES" --target "$GITHUB_SHA"
           fi
-          gh release upload "$TAG" "/tmp/$NAME" /tmp/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" "/tmp/$NAME" "/tmp/$STABLE" /tmp/SHA256SUMS.txt --clobber
 
       - name: สรุปลิงก์ตรง
         run: |
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${NAME}"
+          # ชื่อคงที่ → ลิงก์นี้ใช้ได้ตลอด แม้ขึ้นเวอร์ชันใหม่
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${STABLE}"
           echo "::notice::ดาวน์โหลดตรง (ไม่ต้องล็อกอิน): $URL"
           {
             echo "### ✅ APK พร้อมโหลด"
             echo ""
-            echo "**ลิงก์ตรง:** <${URL}>"
+            echo "**ลิงก์ตรง (คงที่):** <${URL}>"
             echo ""
-            echo "แท็ก: \`${TAG}\` · แพ็กเกจ: \`${PKG}\` · ${NAME}"
+            echo "ไฟล์สำรองแบบมีเวอร์ชัน: \`${NAME}\`"
+            echo ""
+            echo "แท็ก: \`${TAG}\` · แพ็กเกจ: \`${PKG}\`"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1104,6 +1104,11 @@ REL="$ROOT/.github/workflows/android-release.yml"
 grep -q "gh release create" "$REL" && pass "workflow สร้าง release จริง" || fail "ไม่สร้าง release"
 grep -q "gh release upload" "$REL" && pass "workflow แนบ APK เข้า release" || fail "ไม่แนบ APK"
 grep -q "releases/latest/download" "$REL" && pass "สรุปลิงก์ /releases/latest/download" || fail "ไม่สรุปลิงก์ตรง"
+# ชื่อไฟล์คงที่ — ถ้าใช้ชื่อมีเวอร์ชัน ลิงก์จะพังทันทีที่ขึ้น 1.1.0
+grep -q 'STABLE="arena-proxy-wifi-latest.apk"' "$REL" \
+  && pass "release มีชื่อไฟล์คงที่ (latest.apk)" || fail "ไม่มีชื่อไฟล์คงที่"
+grep -q "releases/latest/download/arena-proxy-wifi-latest.apk" "$ROOT/docs/12-android-app.md" \
+  && pass "docs/12 ใช้ชื่อไฟล์คงที่" || fail "docs/12 ใช้ชื่อมีเวอร์ชัน (ลิงก์จะพัง)"
 grep -q "contents: write" "$REL" && pass "release มีสิทธิ์ contents: write" || fail "ขาดสิทธิ์เขียน release"
 grep -q "testDebugUnitTest assembleDebug" "$REL" \
   && pass "release รัน unit test ก่อนปล่อย APK" || fail "release ไม่รันเทสต์ก่อนปล่อย"
