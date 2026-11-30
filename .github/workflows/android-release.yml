@@ -1,0 +1,145 @@
+name: Android — release APK
+
+# ทำไมต้องมี workflow นี้ ทั้งที่ android.yml อัปโหลด artifact อยู่แล้ว:
+#   artifact ของ Actions ต้อง "ล็อกอิน GitHub" ถึงจะโหลดได้ แม้ repo จะ public
+#   → ไม่มีทางได้ลิงก์ที่กดแล้วดาวน์โหลดทันที (เช่นเปิดจากมือถือ)
+#   GitHub Release แนบไฟล์ได้ และโหลดผ่าน /releases/latest/download/<ชื่อไฟล์>
+#   ซึ่งเป็นลิงก์ตรงที่ไม่ต้องล็อกอิน และไม่เปลี่ยนแม้จะ build ใหม่
+#
+# ทำงานเมื่อ: merge ขึ้น main และมีการเปลี่ยนโค้ดแอป (หรือสั่งมือ)
+# แท็ก: android-v<versionName>  — build ใหม่ของเวอร์ชันเดิมจะทับไฟล์เดิม (--clobber)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# ห้ามรันซ้อน — ปล่อยให้รอบที่กำลังทำจบก่อน ไม่งั้นไฟล์ทับกันมั่ว
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ตั้ง JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # เหมือน android.yml — ใช้ SDK ที่ runner มีอยู่แล้ว (setup-android ล้มในรอบก่อน)
+      - name: ตรวจ Android SDK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          [ -d "$SDK" ] || { echo "::error::ไม่พบ Android SDK ที่ $SDK"; exit 1; }
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          [ -d "$SDK/platforms/android-34" ] || \
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-34" "build-tools;34.0.0"
+
+      - name: ตั้ง Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Unit tests + build APK
+        working-directory: android/arena-proxy-wifi
+        run: |
+          set +e
+          gradle --no-daemon testDebugUnitTest assembleDebug > /tmp/gradle.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::gradle failed rc=$rc"
+            grep -E "^e: |error:|FAILURE|Could not|Unresolved" /tmp/gradle.log \
+              | head -12 | while IFS= read -r l; do echo "::error::${l:0:350}"; done
+            echo "::error::TAIL $(tail -6 /tmp/gradle.log | tr '\n' '|' | cut -c1-350)"
+          fi
+          tail -15 /tmp/gradle.log
+          exit "$rc"
+        # ห้ามปล่อย APK ที่ unit test ไม่ผ่านออกไปเป็น release
+        # (ต่างจาก artifact ที่เก็บไว้ debug ได้)
+
+      - name: เตรียมไฟล์ + checksum
+        run: |
+          set -e
+          cd android/arena-proxy-wifi
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -1)
+          [ -n "$APK" ] || { echo "::error::ไม่พบ APK"; exit 1; }
+
+          # อ่านเวอร์ชันจาก build.gradle.kts (แหล่งความจริงเดียว)
+          VER=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          [ -n "$VER" ] || { echo "::error::อ่าน versionName ไม่ได้"; exit 1; }
+          PKG=$(grep -m1 'applicationId' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+
+          NAME="arena-proxy-wifi-${VER}.apk"
+          cp "$APK" "/tmp/$NAME"
+          ( cd /tmp && sha256sum "$NAME" > SHA256SUMS.txt )
+
+          {
+            echo "VER=$VER"
+            echo "PKG=$PKG"
+            echo "NAME=$NAME"
+            echo "TAG=android-v${VER}"
+            echo "APKSIZE=$(stat -c%s "/tmp/$NAME")"
+          } >> "$GITHUB_ENV"
+
+          echo "::notice::APK $NAME ($PKG $VER) $(stat -c%s "/tmp/$NAME") ไบต์"
+          # ยืนยันแพ็กเกจใน APK จริง ก่อนปล่อยให้โหลด
+          AAPT=$(find "$SDK/build-tools" -name aapt2 | head -1)
+          "$AAPT" dump badging "/tmp/$NAME" | head -3
+
+      - name: สร้าง/อัปเดต Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          NOTES=$(mktemp)
+          # ใช้ heredoc แบบไม่มี indent (<<- ไม่ตัดช่องว่างนำหน้าให้ — จะทำให้
+          # markdown เพี้ยน) จึงเขียนทีละบรรทัดแทนการย่อหน้าให้ตรงกับ YAML
+          {
+            echo "**Arena Proxy Wifi ${VER}** — แอปสำหรับเครื่องลูก (เครื่องที่รับ Wi-Fi ที่แชร์มา)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| แพ็กเกจ | \`${PKG}\` |"
+            echo "| เวอร์ชัน | ${VER} |"
+            echo "| ขนาด | $((APKSIZE / 1024)) KB |"
+            echo "| build จาก | \`${GITHUB_SHA:0:7}\` |"
+            echo "| Android | 7.0 (API 24) ขึ้นไป |"
+            echo
+            echo "**ติดตั้ง:** โหลดไฟล์ \`${NAME}\` ด้านล่าง → เปิด → อนุญาต \"ติดตั้งจากแหล่งที่ไม่รู้จัก\""
+            echo
+            echo "⚠️ เซ็นด้วย debug key — ใช้ทดสอบ/ใช้งานส่วนตัวได้ แต่ไม่ควรแจกจ่ายเป็นแอปจริง"
+            echo
+            echo "ตรวจไฟล์ก่อนติดตั้งได้ด้วย \`SHA256SUMS.txt\`"
+          } > "$NOTES"
+
+          # --target ทำให้แท็กชี้คอมมิตที่ build จริง (ถ้ามีแท็กเดิมแล้วจะคงไว้)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "มี release $TAG อยู่แล้ว — อัปเดตไฟล์ทับ"
+          else
+            gh release create "$TAG" --title "Arena Proxy Wifi ${VER}" \
+              --notes-file "$NOTES" --target "$GITHUB_SHA"
+          fi
+          gh release upload "$TAG" "/tmp/$NAME" /tmp/SHA256SUMS.txt --clobber
+
+      - name: สรุปลิงก์ตรง
+        run: |
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${NAME}"
+          echo "::notice::ดาวน์โหลดตรง (ไม่ต้องล็อกอิน): $URL"
+          {
+            echo "### ✅ APK พร้อมโหลด"
+            echo ""
+            echo "**ลิงก์ตรง:** <${URL}>"
+            echo ""
+            echo "แท็ก: \`${TAG}\` · แพ็กเกจ: \`${PKG}\` · ${NAME}"
+          } >> "$GITHUB_STEP_SUMMARY"
