@@ -60,6 +60,7 @@ arena-proxy --uninstall  # ถอนเมนู + คำสั่ง
 | `bash arena-proxy.sh --doctor` | ตรวจว่า proxy ยังทำงาน, no_proxy ใช้ได้, locale/ฟอนต์ปกติ |
 | `bash arena-proxy.sh --safe-off` | ปลด proxy ทุกชั้นแบบไม่ต้องเปิด GUI (ใช้เมื่อเน็ตพัง) |
 | `bash arena-proxy.sh --snapshot` | ดูค่าสำรองของระบบ (`show` / `restore` / `prune`) |
+| `bash arena-proxy.sh --fix` | ซ่อมแคชฟอนต์ / ปลด proxy ที่ค้าง (เพิ่ม `--yes` ให้ทำเลย) |
 | `sudo bash arena-proxy.sh --install --system` | วางทั้งเครื่อง (`/usr/share/applications`) |
 | `bash arena-proxy.sh --uninstall` | เอาออกจากเมนู + ลบคำสั่ง |
 | `bash arena-proxy.sh --cli on 127.0.0.1 8080` | ใช้แบบไม่มีจอ (SSH ได้) |
@@ -309,11 +310,75 @@ arena-vpn proxy start ubuntu@<vm-ip>
 
 | สาเหตุ | ตรวจ | แก้ |
 |---|---|---|
-| **fontconfig cache ถูกสร้างใหม่ระหว่าง `apt install/upgrade`** | `fc-cache -v 2>&1 \| grep -i error` | `fc-cache -f -v` แล้ว `xfce4-panel -r` |
-| แคชเสีย | `rm -rf ~/.cache/fontconfig && fc-cache -f` | รีสตาร์ท session (logout/login) |
+| **fontconfig cache ถูกสร้างใหม่ระหว่าง `apt install/upgrade`** | `ls -la ~/.cache/fontconfig` | `arena-proxy --fix` แล้ว `xfce4-panel -r` |
+| แคชเสีย (มีไฟล์ 0 ไบต์) | `find ~/.cache/fontconfig -size 0` | `arena-proxy --fix` (ล้าง+สร้างใหม่) |
 | ฟอนต์ไทยถูกถอน | `fc-list :lang=th \| wc -l` (ต้อง > 0) | `sudo apt install -y fonts-thai-tlwg fonts-noto-core` |
 | locale ไม่ใช่ UTF-8 | `locale \| head -3` | `export LANG=th_TH.UTF-8` |
 | ดิสก์เต็ม → สร้างแคชไม่ได้ | `df -h ~` | ลบ log: `sudo journalctl --vacuum-size=200M` |
+
+### ⚠️ `--doctor` v1.0.0 เตือนหลอกเรื่อง fontconfig
+
+ถ้าคุณเห็นแบบนี้:
+
+```
+✖ fontconfig มี error — ทำให้เดสก์ท็อปอ่านไม่ออกได้
+· usage: fc-cache [-EfrsvVh] ...
+```
+
+**นี่คือบั๊กของ `--doctor` เอง ไม่ใช่ปัญหาฟอนต์ของคุณ**
+
+สาเหตุ: โค้ดเดิมเรียก `fc-cache -n` แต่ **`-n` ไม่มีอยู่จริง** ใน fontconfig
+ของ Debian/Kali (ดู usage: `[-EfrsvVh]`) → โปรแกรมพิมพ์ usage แล้ว exit 1
+แล้ว grep ไปโดนคำว่า `error` ใน `--error-on-no-fonts` → เข้าใจผิดว่าเป็น error
+
+รุ่นใหม่ตรวจจาก **ไฟล์แคชจริง** แทน:
+
+```
+สุขภาพฟอนต์และภาษา:
+  ✔ ฟอนต์ไทย: 4 ตัว
+  ✔ แคชฟอนต์: 47 ไฟล์ (ปกติ)
+  ✔ locale: th_TH.UTF-8
+  ✔ ดิสก์ใช้ 83%
+```
+
+### `arena-proxy --fix` — ซ่อมให้เลย ไม่ต้องพิมพ์เอง
+
+```bash
+arena-proxy --fix          # ถามก่อนทำ
+arena-proxy --fix --yes    # ทำเลย (ใช้ในสคริปต์)
+```
+
+ทำ 3 อย่าง:
+
+1. **แคชฟอนต์เสีย/ว่าง** → `rm -rf ~/.cache/fontconfig` + `fc-cache -f`
+2. **proxy ค้างที่ไม่มีอะไรฟัง** → `--safe-off` ให้
+3. รายงานว่าเหลืออะไรต้องทำเอง (เช่นติดตั้ง `fontconfig`)
+
+หลัง `--fix` ถ้าจอเดสก์ท็อปยังเพี้ยน:
+
+```bash
+xfce4-panel -r && xfwm4 --replace &
+```
+
+### `--doctor` อ่านค่าอย่างไร (รุ่นใหม่)
+
+```
+ตรวจว่า proxy ทำงานอยู่จริง:
+  ! 100.65.200.33:8080 ไม่มีอะไรฟัง — ยังไม่ได้เปิดใช้ (enabled=false) จึงไม่พังตอนนี้
+  · แต่ถ้าไปกด Apply โดยไม่เปิด v2ray/xray/tor ก่อน เน็ตจะพังทั้งเครื่อง
+  · ไม่พบ proxy ตัวไหนฟังบนพอร์ตมาตรฐาน (1080/7890/8080/9050)
+  · 100.65.200.33 ไม่ใช่เครื่องนี้ — ต้องมีเครื่อง/มือถือที่รัน proxy อยู่จริง
+  · เช็ก: ping 100.65.200.33   หรือ   nc -vz 100.65.200.33 8080
+```
+
+จุดที่ต่างจากเดิม:
+
+- **แยก `enabled=false` กับ `enabled=true`** — เดิมขึ้น "เน็ตทั้งเครื่องจะพัง"
+  ทั้งที่ยังไม่ได้เปิดใช้ (ไม่จริง)
+- **สแกนหาพอร์ต 1080/7890/8080/9050** — ถ้าคุณเปิด v2ray ไว้แต่จำพอร์ตผิด
+  จะบอกว่ามีอะไรฟังอยู่จริง
+- **เตือนถ้า IP ไม่ใช่เครื่องนี้** — `100.65.x.x` (Tailscale/CGNAT) ต้องมี
+  เครื่องปลายทางรัน proxy อยู่ ไม่ใช่แค่เปิดบนเครื่องนี้
 
 **ตรวจทั้งหมดในคำสั่งเดียว:**
 

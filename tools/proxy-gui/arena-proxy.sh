@@ -17,6 +17,7 @@
 #    bash arena-proxy.sh --doctor       # ตรวจเชิงลึก: proxy ยังอยู่ไหม / no_proxy / ฟอนต์ / locale
 #    bash arena-proxy.sh --safe-off     # ปลด proxy ทุกชั้น (ใช้เมื่อเน็ตพังจนเปิด GUI ไม่ได้)
 #    bash arena-proxy.sh --snapshot     # ดูค่าสำรองของระบบ (show|restore|prune)
+#    bash arena-proxy.sh --fix          # ซ่อมแคชฟอนต์ / ปลด proxy ที่ค้าง (ใช้ --fix --yes)
 #    bash arena-proxy.sh --cli on 127.0.0.1 8080   # ใช้ผ่าน command line
 #    bash arena-proxy.sh --uninstall
 # ==============================================================================
@@ -24,7 +25,7 @@ set -uo pipefail
 
 SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 APP="arena-proxy"
-VERSION="1.0.0"
+VERSION="1.1.0"
 C_OK=$'\033[32m'; C_NO=$'\033[31m'; C_WA=$'\033[33m'; C_DI=$'\033[2m'; C_Z=$'\033[0m'
 [[ -t 1 ]] || { C_OK=""; C_NO=""; C_WA=""; C_DI=""; C_Z=""; }
 
@@ -336,10 +337,38 @@ doctor_cmd() {
     printf '  %sตรวจว่า proxy ทำงานอยู่จริง:%s\n' "$C_DI" "$C_Z"
     if probe_port "$host" "$port"; then
       ok "$host:$port มีโปรแกรมฟังอยู่จริง"
+      # ฟังอยู่ก็จริง แต่เป็นของเราเองหรือเปล่า (กันตั้ง proxy ชี้ตัวเอง)
+      if [[ $host == 127.* || $host == localhost ]]; then
+        info "เสิร์ฟบนเครื่องนี้ — ถ้า proxy ตัวนี้ปิด ต้องกด OFF ด้วย"
+      fi
     else
-      err "$host:$port ไม่มีอะไรฟัง — เน็ตทั้งเครื่องจะพังถ้าเปิด proxy ไว้"
-      info "เปิด v2ray/xray/tor ก่อน แล้วค่อยกด Apply"
+      if [[ $enabled == true ]]; then
+        err "$host:$port ไม่มีอะไรฟัง — แต่อาร์เรย์เปิดอยู่ เน็ตทั้งเครื่องจะพัง"
+        info "แก้ทันที: arena-proxy --safe-off"
+      else
+        warn "$host:$port ไม่มีอะไรฟัง — ยังไม่ได้เปิดใช้ (enabled=false) จึงไม่พังตอนนี้"
+        info "แต่ถ้าไปกด Apply โดยไม่เปิด v2ray/xray/tor ก่อน เน็ตจะพังทั้งเครื่อง"
+      fi
       issues=$((issues + 1))
+
+      # ── ช่วยหาว่า proxy ที่มีอยู่จริงฟังพอร์ตไหน (ผู้ใช้มักจำผิด) ──
+      local found="" p
+      for p in 1080 1081 7890 7891 8080 8081 8888 9050 3128; do
+        if probe_port 127.0.0.1 "$p"; then found+=" $p"; fi
+      done
+      if [[ -n $found ]]; then
+        info "เจออะไรบางอย่างฟังอยู่บนเครื่องนี้ที่พอร์ต:$found"
+        info "ถ้าเป็น v2ray/xray ของคุณ → ตั้ง IP=127.0.0.1 และพอร์ตให้ตรง"
+      else
+        info "ไม่พบ proxy ตัวไหนฟังบนพอร์ตมาตรฐาน (1080/7890/8080/9050)"
+        info "เปิด v2ray/xray/tor ก่อน แล้วค่อยกด Apply"
+      fi
+
+      # ── IP นอกเครื่องนี้ = ต้องมีคนอื่นให้บริการ ไม่ใช่ของเราเอง ──
+      if [[ ! $host =~ ^(127\.|localhost|::1|0\.0\.0\.0) ]]; then
+        info "$host ไม่ใช่เครื่องนี้ — ต้องมีเครื่อง/มือถือที่รัน proxy อยู่จริง"
+        info "เช็ก: ping $host   หรือ   nc -vz $host $port"
+      fi
     fi
   fi
 
@@ -403,20 +432,39 @@ doctor_cmd() {
       info "แก้: sudo apt install -y fonts-thai-tlwg fonts-noto-core"
       issues=$((issues + 1))
     fi
-    if have fc-cache; then
-      local fc_err
-      fc_err="$(fc-cache -n 2>&1 | grep -iE 'error|cannot|failed' || true)"
-      if [[ -n $fc_err ]]; then
-        err "fontconfig มี error — ทำให้เดสก์ท็อปอ่านไม่ออกได้"
-        printf '%s\n' "$fc_err" | head -3 | while IFS= read -r l; do info "$l"; done
-        info "แก้: fc-cache -f -v  (หรือ rm -rf ~/.cache/fontconfig && fc-cache -f)"
-        issues=$((issues + 1))
-      else
-        ok "fontconfig cache ปกติ"
-      fi
-    fi
   else
     info "ไม่พบ fc-list (fontconfig) — ข้ามการตรวจฟอนต์"
+  fi
+
+  # ── แคชฟอนต์ — ตรวจแยก ไม่ต้องพึ่ง fc-list ──
+  # ระวัง: `fc-cache -n` ไม่มีจริงใน Debian/Kali (usage มีแค่ -EfrsvVh)
+  # รันแล้วได้ usage + exit 1 และ grep ไปโดนคำว่า "error" ใน
+  # "--error-on-no-fonts" → เตือนหลอกให้ผู้ใช้ล้างแคชฟอนต์ทั้งที่ปกติ
+  # (บั๊กนี้มีจริงใน v1.0.0 ที่ผู้ใช้เจอ) — ตรวจจากไฟล์แคชแทน
+  local fc_dir="${XDG_CACHE_HOME:-$HOME/.cache}/fontconfig"
+  FONT_PROBLEM=0
+  if [[ -d $fc_dir ]]; then
+    local ncache bad0
+    ncache="$(find "$fc_dir" -type f -name '*.cache-*' 2>/dev/null | wc -l)"
+    bad0="$(find "$fc_dir" -type f -size 0 2>/dev/null | wc -l)"
+    if ((bad0 > 0)); then
+      err "แคชฟอนต์มีไฟล์ขนาด 0 ไบต์ $bad0 ไฟล์ — ตัวการข้อความเพี้ยน"
+      info "แก้: rm -rf ~/.cache/fontconfig && fc-cache -f"
+      info "หรือ: arena-proxy --fix"
+      issues=$((issues + 1)); FONT_PROBLEM=1
+    elif ((ncache > 0)); then
+      ok "แคชฟอนต์: $ncache ไฟล์ (ปกติ)"
+    else
+      warn "ยังไม่มีแคชฟอนต์ — สร้างใหม่: fc-cache -f"
+      issues=$((issues + 1)); FONT_PROBLEM=1
+    fi
+  else
+    info "ยังไม่มี ~/.cache/fontconfig (จะถูกสร้างตอน fc-cache -f)"
+  fi
+  # เขียนแคชได้จริงไหม (ไม่ได้ถ้าดิสก์เต็ม/สิทธิ์ผิด → แคชสร้างไม่ได้)
+  if [[ ! -w $(dirname "$fc_dir") ]]; then
+    warn "$(dirname "$fc_dir") เขียนไม่ได้ — fontconfig จะสร้างแคชไม่ได้"
+    issues=$((issues + 1))
   fi
 
   # locale — ต้องเป็น UTF-8 ไม่งั้นภาษาไทยเพี้ยน
@@ -466,6 +514,88 @@ except OSError:
     sys.exit(1)
 sys.exit(0)
 ' "$host" "$port" 2>/dev/null
+}
+
+
+# ซ่อมสิ่งที่ doctor ตรวจเจอได้จริง — ไม่ต้องพิมพ์คำสั่งเอง
+fix_cmd() {
+  local did=0
+  printf '\n%sซ่อมระบบ (arena-proxy --fix)%s\n' "$C_WA" "$C_Z"
+  printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+
+  # 1) แคชฟอนต์เสีย/ว่าง → ล้างแล้วสร้างใหม่
+  #    (ข้อความเพี้ยนบนเดสก์ท็อปมักมาจากแคชฟอนต์ ไม่ใช่ locale)
+  local fc_dir="${XDG_CACHE_HOME:-$HOME/.cache}/fontconfig"
+  if [[ -d $fc_dir ]]; then
+    local bad0 ncache
+    bad0="$(find "$fc_dir" -type f -size 0 2>/dev/null | wc -l)"
+    ncache="$(find "$fc_dir" -type f -name '*.cache-*' 2>/dev/null | wc -l)"
+    if ((bad0 > 0 || ncache == 0)); then
+      rm -rf "$fc_dir"
+      if ((bad0 > 0)); then
+        ok "ล้างแคชฟอนต์เดิมแล้ว (${bad0} ไฟล์เสียจาก $((bad0 + ncache)) ไฟล์)"
+      else
+        ok "แคชฟอนต์ว่างเปล่า — ล้างเพื่อสร้างใหม่"
+      fi
+      did=1
+    fi
+  fi
+  if have fc-cache; then
+    if fc-cache -f >/dev/null 2>&1; then
+      local now
+      now="$(find "$fc_dir" -type f -name '*.cache-*' 2>/dev/null | wc -l)"
+      ok "สร้างแคชฟอนต์ใหม่: $now ไฟล์"
+    else
+      err "fc-cache -f ล้มเหลว (อาจดิสก์เต็ม หรือสิทธิ์ผิด)"
+      info "ลองเอง: fc-cache -f -v   (ดู error)"
+    fi
+  else
+    warn "ไม่พบ fc-cache — ติดตั้ง: sudo apt install -y fontconfig"
+  fi
+
+  # 2) proxy ที่ค้างและไม่มีอะไรฟัง → ปลดทิ้ง (สาเหตุเน็ตพัง)
+  local host port enabled
+  local cfgfile="$HOME/.config/arena-proxy/config.json"
+  if [[ -f $cfgfile ]]; then
+    host="$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfgfile" | head -1)"
+    port="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$cfgfile" | head -1)"
+    enabled="$(sed -n 's/.*"enabled"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' "$cfgfile" | head -1)"
+    if [[ -n $host && -n $port ]] && ! probe_port "$host" "$port"; then
+      warn "$host:$port ไม่มีอะไรฟัง"
+      if [[ ${1:-} == --yes ]] || { [[ -t 0 ]] && ask_yes "ปลด proxy ที่ค้างอยู่ออกเลยไหม?"; }; then
+        safe_off
+        did=1
+      else
+        info "ข้าม (ใช้: arena-proxy --fix --yes เพื่อทำอัตโนมัติ)"
+      fi
+    elif [[ $enabled == true ]]; then
+      ok "proxy $host:$port ทำงานอยู่ — ไม่แตะ"
+    fi
+  fi
+
+  # 3) no_proxy ยังว่าง → ใส่ชุดที่รองรับจริงให้
+  if [[ -z ${no_proxy:-${NO_PROXY:-}} ]] && [[ -f $HOME/.config/arena-proxy/env.sh ]]; then
+    info "no_proxy ในเชลล์นี้ว่าง — เปิด terminal ใหม่หลัง Apply"
+    info "(env.sh มีค่าให้แล้ว แต่ยังไม่ถูก source)"
+  fi
+
+  printf '%s────────────────────────────────────────%s\n' "$C_DI" "$C_Z"
+  if ((did)); then
+    printf '  %sซ่อมแล้ว — ควรปิด/เปิดโปรแกรมที่แสดงข้อความเพี้ยนใหม่%s\n' "$C_OK" "$C_Z"
+    printf '  %sถ้าเดสก์ท็อปยังเพี้ยน: xfce4-panel -r && xfwm4 --replace &%s\n' "$C_DI" "$C_Z"
+  else
+    ok "ไม่มีอะไรต้องซ่อม"
+  fi
+  printf '\n'
+}
+
+# ถาม yes/no แบบปลอดภัย
+ask_yes() {
+  local q=$1
+  printf '  %s?%s %s [y/N] ' "$C_WA" "$C_Z" "$q"
+  local a=""
+  read -r a || return 1
+  [[ $a == [yY]* ]]
 }
 
 # ปลด proxy ทุกชั้นแบบไม่พึ่ง GUI — ใช้เมื่อเน็ตพังจนเปิด GUI ไม่ได้
@@ -673,6 +803,11 @@ case "${1:-}" in
     shift || true
     snapshot_cmd "$@"
     exit $?
+    ;;
+  --fix)
+    shift || true
+    fix_cmd "$@"
+    exit 0
     ;;
   --uninstall)
     uninstall_desktop

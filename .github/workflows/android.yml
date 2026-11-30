@@ -1,0 +1,102 @@
+name: Android — build APK
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ตั้ง JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub runner มี Android SDK ติดตั้งมาแล้วที่ $ANDROID_HOME
+      # ไม่ใช้ android-actions/setup-android (ล้มเหลวในรอบก่อน)
+      - name: ตรวจ Android SDK ที่มีอยู่
+        run: |
+          set -e
+          echo "ANDROID_HOME=${ANDROID_HOME:-<ว่าง>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<ว่าง>}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then echo "::error::ไม่พบ Android SDK ที่ $SDK"; exit 1; fi
+          ls "$SDK" || true
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          # ต้องมี platform 34 — ถ้าไม่มีให้ติดตั้งเอง
+          if [ ! -d "$SDK/platforms/android-34" ]; then
+            echo "ติดตั้ง platform 34 …"
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-34" \
+              "build-tools;34.0.0" || "$SDK/tools/bin/sdkmanager" --install \
+              "platforms;android-34" "build-tools;34.0.0"
+          fi
+          ls "$SDK/platforms" || true
+
+      - name: ตั้ง Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: แคช Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Unit tests (กฎ proxy)
+        working-directory: android/arena-proxy-wifi
+        run: |
+          set +e
+          gradle --no-daemon --stacktrace testDebugUnitTest > /tmp/gradle.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::gradle failed rc=$rc"
+            grep -E "^e: |error:|FAILURE|Could not|Unresolved" /tmp/gradle.log \
+              | head -12 | while IFS= read -r l; do echo "::error::${l:0:350}"; done
+            echo "::error::TAIL $(tail -6 /tmp/gradle.log | tr '\n' '|' | cut -c1-350)"
+          fi
+          tail -20 /tmp/gradle.log
+          exit "$rc"
+
+      - name: Build APK (debug)
+        working-directory: android/arena-proxy-wifi
+        run: gradle --no-daemon assembleDebug
+
+      - name: ตรวจว่า APK ถูกสร้าง
+        run: |
+          set -e
+          APK=$(find android/arena-proxy-wifi -name '*.apk' -type f | head -1)
+          if [ -z "$APK" ]; then echo "::error::ไม่พบ APK"; exit 1; fi
+          echo "APK: $APK"
+          ls -lh "$APK"
+          # ยืนยันชื่อแพ็กเกจใน APK
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt2 | head -1)
+          "$aapt" dump badging "$APK" | head -5 || true
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: อัปโหลด APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArenaProxyWifi-debug-apk
+          path: android/arena-proxy-wifi/**/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: ตรวจผลเทสต์
+        if: always()
+        run: |
+          f=$(find android/arena-proxy-wifi -name 'TEST-*.xml' | head -1)
+          if [ -n "$f" ]; then
+            grep -o 'tests="[0-9]*"\|failures="[0-9]*"\|errors="[0-9]*"' "$f" | head -3
+          fi

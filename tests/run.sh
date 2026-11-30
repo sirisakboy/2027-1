@@ -29,9 +29,12 @@ export AVPN_PUBLIC_HOST="vpn.test.local"
 C_OK=$'\033[32m'; C_NO=$'\033[31m'; C_SK=$'\033[33m'; C_Z=$'\033[0m'
 [[ -t 1 ]] || { C_OK=""; C_NO=""; C_SK=""; C_Z=""; }
 
-pass() { PASS=$((PASS + 1)); printf '  %s✔%s %s\n' "$C_OK" "$C_Z" "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf '  %s✖%s %s\n' "$C_NO" "$C_Z" "$1"; [[ -n ${2:-} ]] && printf '      %s\n' "$2"; }
-skip() { SKIP=$((SKIP + 1)); printf '  %s○%s %s (ข้าม)\n' "$C_SK" "$C_Z" "$1"; }
+# ⚠️ ต้อง return 0 เสมอ — ไม่งั้น `[[ ... ]] && pass X || fail Y` จะเรียก fail ซ้ำ
+#    เมื่อ printf เขียนไม่สำเร็จ (stdout เป็น pipe ที่ปิดแล้ว = SIGPIPE/EPIPE)
+#    ซึ่งเกิดจริงบน CI ที่ stdout ถูก pipe ผ่าน tee/grep — พังเฉพาะบน CI
+pass() { PASS=$((PASS + 1)); { printf '  %s✔%s %s\n' "$C_OK" "$C_Z" "$1"; } 2>/dev/null || true; return 0; }
+fail() { FAIL=$((FAIL + 1)); { printf '  %s✖%s %s\n' "$C_NO" "$C_Z" "$1"; [[ -n ${2:-} ]] && printf '      %s\n' "$2"; } 2>/dev/null || true; return 0; }
+skip() { SKIP=$((SKIP + 1)); { printf '  %s○%s %s (ข้าม)\n' "$C_SK" "$C_Z" "$1"; } 2>/dev/null || true; return 0; }
 group() { printf '\n%s▸ %s%s\n' $'\033[1m' "$1" "$C_Z"; }
 
 cleanup() { rm -rf "$WORK"; }
@@ -459,7 +462,7 @@ done
 
 # CLI ต้องทำงานได้โดยไม่ต้องมีจอ
 OUT=$(cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --version 2>&1)
-[[ $OUT == *"arena-proxy 1.0.0"* ]] && pass "--version ตอบถูก" || fail "--version ผิด: $OUT"
+[[ $OUT == *"arena-proxy 1.1.0"* ]] && pass "--version ตอบถูก" || fail "--version ผิด: $OUT"
 OUT=$(cd "$ROOT/tools/proxy-gui" && HOME="$WORK/proxyhome" bash arena-proxy.sh --cli status 2>&1)
 [[ $OUT == *"ปิดอยู่"* || $OUT == *"เปิด"* ]] && pass "--cli status ทำงาน" || fail "--cli status: $OUT"
 # apply/off ต้องไม่พังเมื่อไม่มี gsettings (แซนด์บ็อกซ์)
@@ -746,6 +749,144 @@ grep -q -- "--safe-off" "$PXY" && pass "มีตัวเลือก --safe-of
 grep -q "probe_port()" "$PXY" && pass "มี probe_port() ตรวจพอร์ตจริง" || fail "ไม่มี probe_port()"
 
 
+
+
+group "GCP free tier — เอกสาร + ตัวตรวจ"
+# ──────────────────────────────────────────────────────────────────────────────
+G="$ROOT/tools/gcp-free-check.sh"
+[[ -x $G ]] && pass "มี tools/gcp-free-check.sh (รันได้)" || fail "ไม่มี gcp-free-check.sh"
+DOC="$ROOT/docs/11-gcp-freetier.md"
+[[ -f $DOC ]] && pass "มี docs/11-gcp-freetier.md" || fail "ไม่มีเอกสาร GCP"
+
+# เอกสารต้องเตือนเรื่องที่คนพลาดจริง (ถ้าลบเตือนออก = ผู้ใช้เสียเงิน)
+for k in "us-central1" "e2-micro" "Standard persistent disk" "External IPv4" "\$0.005" "budget"; do
+  grep -qF "$k" "$DOC" && pass "เอกสารเตือน: $k" || fail "เอกสารไม่เตือนเรื่อง: $k"
+done
+grep -q "asia-southeast1" "$DOC" && pass "เตือนว่า Singapore ไม่อยู่ในฟรี" || fail "ไม่เตือน region เอเชีย"
+
+# ตัวตรวจ: นอก GCP ต้องบอกให้ชัด ไม่ crash
+OUT="$(bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ไม่ได้รันบน Google Cloud"* ]] && pass "นอก GCP → บอกให้ชัด" || fail "นอก GCP ไม่บอก"
+
+# ── จำลอง metadata ของ GCP ด้วย "ไฟล์" แทน curl ──
+# เหตุผล: บน CI runner (VM ของ Azure) 169.254.169.254 ตอบจริง และการควบคุม
+# PATH ให้ใช้ curl ปลอมเชื่อถือได้ยาก (พังเฉพาะบน CI หลายรอบแล้ว)
+# → ใช้ GCP_MD_STUB ที่ตัวสคริปต์รองรับ อ่านจากไฟล์ตรง ๆ = ผลแน่นอน 100%
+mk_md() {
+  local d=$1 zone=${2:-us-central1-a} mt=${3:-e2-micro} ext=${4:-34.1.2.3}
+  rm -rf "$d"; mkdir -p "$d/instance/network-interfaces/0/access-configs/0"
+  echo "1234567890" > "$d/instance/id"
+  echo "projects/1/zones/$zone" > "$d/instance/zone"
+  echo "projects/1/machineTypes/$mt" > "$d/instance/machine-type"
+  echo "$ext" > "$d/instance/network-interfaces/0/access-configs/0/external-ip"
+  echo "10.128.0.2" > "$d/instance/network-interfaces/0/ip"
+}
+MD1="$WORK/md1"
+RUN_GCP() { GCP_MD_STUB="$1" bash "$G" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+
+mk_md "$MD1"
+OUT="$(RUN_GCP "$MD1")"
+[[ $OUT == *"us-central1 (อยู่ใน free tier)"* ]] && pass "ตรวจ region ถูก" || fail "region ผิด"
+[[ $OUT == *"e2-micro (ฟรี)"* ]] && pass "ตรวจ machine type ถูก" || fail "machine type ผิด"
+[[ $OUT == *"ไม่ได้อยู่นอก free tier"* ]] && pass "สรุปว่าฟรี (เหลือแค่ค่า IP)" || fail "สรุปผิด"
+
+# region สิงคโปร์ → ต้องเตือน
+MD2="$WORK/md2"; mk_md "$MD2" asia-southeast1-b
+OUT="$(RUN_GCP "$MD2")"
+[[ $OUT == *"asia-southeast1 — ไม่อยู่ใน free tier"* ]] && pass "จับ region สิงคโปร์ได้" || fail "ไม่จับ region ผิด"
+[[ $OUT == *"ถูกเก็บเงิน"* ]] && pass "บอกว่าโดนเก็บเงิน" || fail "ไม่บอกว่าโดนเก็บเงิน"
+[[ $OUT == *"จุดที่ทำให้ถูกเก็บเงิน"* ]] && pass "สรุปจำนวนจุดที่ผิด" || fail "ไม่สรุปจำนวน"
+
+# machine type ใหญ่ → ต้องเตือน
+MD3="$WORK/md3"; mk_md "$MD3" us-central1-a e2-small
+OUT="$(RUN_GCP "$MD3")"
+[[ $OUT == *"e2-small — ฟรีเฉพาะ e2-micro"* ]] && pass "จับ e2-small ได้" || fail "ไม่จับ e2-small"
+
+# ต้องเตือนค่า IP เสมอ (ทุกกรณี) — รวมถึงตอนที่ฟรี
+mk_md "$MD1"
+OUT="$(RUN_GCP "$MD1")"
+[[ $OUT == *"0.005"* || $OUT == *"3.65"* ]] && pass "เตือนค่า external IP" || fail "ไม่เตือนค่า IP"
+
+# ไม่มี external IP → ไม่ควรเตือนค่า IP
+MD4="$WORK/md4"; mk_md "$MD4"; echo -n "" > "$MD4/instance/network-interfaces/0/access-configs/0/external-ip"
+OUT="$(RUN_GCP "$MD4")"
+[[ $OUT == *"ไม่มี External IPv4"* ]] && pass "ไม่มี ext IP → บอกว่าฟรี" || fail "ไม่แยกเคสไม่มี ext IP"
+
+group "doctor — ต้องไม่เตือนหลอก + --fix ต้องซ่อมได้"
+# ──────────────────────────────────────────────────────────────────────────────
+SH="$ROOT/tools/proxy-gui/arena-proxy.sh"
+
+# 🐞 บั๊กจริงที่ผู้ใช้เจอ: fc-cache -n ไม่มีใน Debian/Kali → usage มีคำว่า "error"
+#    แล้ว grep จับได้ → ขึ้น "fontconfig มี error" ทั้งที่ปกติ
+# ต้องไม่มี "คำสั่ง" fc-cache -n ที่รันจริง (คอมเมนต์อธิบายบั๊กมีได้)
+if grep -vE '^\s*#' "$SH" | grep -q 'fc-cache[[:space:]]\+-n'; then
+  fail "ยังรัน fc-cache -n (ไม่มีจริง → เตือนหลอก)"
+else
+  pass "ไม่รัน fc-cache -n แล้ว (คอมเมนต์อธิบายบั๊กยังอยู่)"
+fi
+grep -q "error-on-no-fonts\|ไม่มีจริงใน Debian" "$SH" \
+  && pass "มีคอมเมนต์อธิบายบั๊กกันกลับมา" || fail "ไม่มีคำอธิบายบั๊ก"
+
+# ต้องตรวจจากไฟล์แคชจริง
+grep -q "fontconfig\"" "$SH" && pass "ตรวจแคชฟอนต์จากโฟลเดอร์จริง" || fail "ไม่ตรวจแคช"
+grep -q '\-type f -size 0' "$SH" && pass "จับไฟล์แคชขนาด 0 ไบต์" || fail "ไม่จับไฟล์ 0 ไบต์"
+
+# จำลองสถานการณ์จริง 4 แบบ
+DG="$WORK/dg"
+_mk() { rm -rf "$DG"; mkdir -p "$DG/.config/arena-proxy" "$DG/.cache/fontconfig"
+  printf '{"host":"100.65.200.33","port":8080,"kind":"http","enabled":false}\n' \
+    > "$DG/.config/arena-proxy/config.json"; }
+_DOC() { HOME="$DG" bash "$SH" --doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+
+# (1) แคชปกติ → ต้องไม่เตือน fontconfig
+_mk; printf 'x' > "$DG/.cache/fontconfig/a-le64.cache-1"
+OUT="$(_DOC)"
+[[ $OUT == *"แคชฟอนต์: 1 ไฟล์"* ]] && pass "แคชปกติ → รายงานปกติ" || fail "แคชปกติถูกมองว่าผิด: $OUT"
+[[ $OUT != *"fontconfig มี error"* ]] && pass "ไม่ขึ้น 'fontconfig มี error' หลอกอีก" || fail "ยังเตือนหลอก"
+
+# (2) ไฟล์ 0 ไบต์ → ต้องจับได้
+_mk; : > "$DG/.cache/fontconfig/broken-le64.cache-1"
+OUT="$(_DOC)"
+[[ $OUT == *"0 ไบต์"* ]] && pass "จับไฟล์แคชเสีย (0 ไบต์) ได้" || fail "ไม่จับไฟล์เสีย"
+
+# (3) enabled=false + ไม่มีอะไรฟัง → ต้องไม่พูดว่า 'เน็ตจะพัง' แบบเกินจริง
+_mk
+OUT="$(_DOC)"
+[[ $OUT == *"ยังไม่ได้เปิดใช้"* ]] && pass "แยกเคส enabled=false (ไม่พังตอนนี้)" || fail "แยกเคสไม่ได้: $OUT"
+[[ $OUT == *"ไม่ใช่เครื่องนี้"* ]] && pass "บอกได้ว่า IP ไม่ใช่ localhost" || fail "ไม่บอก IP ปลายทาง"
+[[ $OUT == *"1080"* ]] && pass "สแกนหาพอร์ต proxy ที่มีอยู่จริง" || fail "ไม่สแกนหาพอร์ต"
+
+# (4) enabled=true + ไม่มีอะไรฟัง → ต้องเตือนแรง + แนะ --safe-off
+_mk; printf '{"host":"127.0.0.1","port":9,"kind":"http","enabled":true}\n' \
+  > "$DG/.config/arena-proxy/config.json"
+OUT="$(_DOC)"
+[[ $OUT == *"safe-off"* ]] && pass "enabled=true แต่ proxy ตาย → แนะ --safe-off" || fail "ไม่แนะนำ safe-off"
+
+# ── --fix ──
+grep -q "fix_cmd()" "$SH" && pass "มี --fix" || fail "ไม่มี --fix"
+_mk; : > "$DG/.cache/fontconfig/broken-le64.cache-1"
+OUT="$(HOME="$DG" bash "$SH" --fix --yes 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+[[ $OUT == *"ล้างแคชฟอนต์"* ]] && pass "--fix ล้างแคชที่เสีย" || fail "--fix ไม่ล้างแคช: $OUT"
+# ไฟล์ 0 ไบต์ต้องหายไป — ถ้าเครื่องมี fc-cache จริง แคชใหม่จะถูกสร้าง (ถูกต้อง)
+if [[ -d $DG/.cache/fontconfig ]] && [[ -n "$(find "$DG/.cache/fontconfig" -type f -size 0 2>/dev/null)" ]]; then
+  fail "--fix ไม่ได้ลบไฟล์ 0 ไบต์"
+elif [[ -d $DG/.cache/fontconfig ]] && [[ -n "$(find "$DG/.cache/fontconfig" -type f 2>/dev/null)" ]]; then
+  pass "--fix ลบแคชเสียแล้วสร้างใหม่ (มี fc-cache ในเครื่องนี้)"
+else
+  pass "--fix ลบแคชที่เสียทิ้ง"
+fi
+
+# --fix ต้องปลด proxy ที่ค้างเมื่อสั่ง --yes
+_mk; printf '{"host":"127.0.0.1","port":9,"kind":"http","enabled":true}\n' \
+  > "$DG/.config/arena-proxy/config.json"
+HOME="$DG" bash "$SH" --fix --yes >/dev/null 2>&1
+grep -q '"enabled": *false' "$DG/.config/arena-proxy/config.json" \
+  && pass "--fix --yes ปลด proxy ที่ค้างแล้ว" || fail "--fix ไม่ปลด proxy"
+
+# ไม่มี fc-cache ในเครื่องนี้ → ต้องไม่ crash
+OUT="$(HOME="$DG" bash "$SH" --fix --yes 2>&1)"
+[[ $OUT != *Traceback* ]] && pass "--fix ไม่ crash แม้ไม่มี fc-cache" || fail "--fix crash"
+
 group "arena-proxy — สำรองค่าเดิม + คืนค่าอัตโนมัติ"
 # ──────────────────────────────────────────────────────────────────────────────
 CORE="$ROOT/tools/proxy-gui/arena_proxy_core.py"
@@ -841,6 +982,125 @@ h=Path('$AH'); c.save_state(c.ProxyState(host='127.0.0.1',port=8080,enabled=True
 OUT="$(HOME="$AH" python3 "$AH/.config/arena-proxy/restore.py" --reason boot 2>&1)"
 [[ $OUT == *"คืนค่าเดิม"* ]] && pass "restore.py รันได้จริง (จำลองตอนบูต)" \
   || fail "restore.py รันไม่ได้" "$OUT"
+
+
+group "Android — Arena Proxy Wifi (เครื่องลูก)"
+# ──────────────────────────────────────────────────────────────────────────────
+AND="$ROOT/android/arena-proxy-wifi"
+PR="$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyRules.kt"
+[[ -d $AND ]] && pass "มีโปรเจกต์ android/arena-proxy-wifi" || fail "ไม่มีโปรเจกต์ Android"
+
+# ชื่อและแพ็กเกจตามที่ผู้ใช้กำหนด
+grep -q 'Arena Proxy Wifi' "$AND/app/src/main/res/values/strings.xml" \
+  && pass "ชื่อแอป = Arena Proxy Wifi" || fail "ชื่อแอปไม่ถูก"
+grep -q 'namespace = "com.motorboy.studio.arenaproxywifi"' "$AND/app/build.gradle.kts" \
+  && pass "namespace อยู่ในเครือ com.motorboy.studio" || fail "namespace ผิด"
+grep -q 'applicationId = "com.motorboy.studio.arenaproxywifi"' "$AND/app/build.gradle.kts" \
+  && pass "applicationId ถูก" || fail "applicationId ผิด"
+# AGP 8 ใช้ namespace ใน build.gradle แทน package= ใน manifest (ถ้าใส่จะ error)
+if grep -q 'package=' "$AND/app/src/main/AndroidManifest.xml"; then
+  fail "manifest มี package= (AGP 8 ไม่รับ — ให้ใช้ namespace)"
+else
+  pass "manifest ไม่มี package= (ถูกต้องสำหรับ AGP 8)"
+fi
+
+# Kotlin syntax check (ไม่ต้องมี JDK)
+if python3 "$ROOT/tools/check-kotlin.py" "$AND" >"$WORK/kt.log" 2>&1; then
+  pass "Kotlin syntax ผ่าน ($(grep -c '^✔' "$WORK/kt.log") ไฟล์)"
+else
+  fail "Kotlin syntax ไม่ผ่าน" "$(tail -5 "$WORK/kt.log")"
+fi
+
+# ⭐ กฎต้องตรงกับฝั่งเดสก์ท็อป — ตรวจด้วย Python เทียบ proxy_bypass จริง
+KT_OUT=$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root / "tools/proxy-gui"))
+import arena_proxy_core as core
+kt = (root / "android/arena-proxy-wifi/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyRules.kt").read_text(encoding="utf-8")
+
+# 1) no_proxy ต้องเหมือนกันทุกตัว — ตัดเฉพาะบล็อก DEFAULT_NO_PROXY
+import re as _re
+# ตัดคอมเมนต์ก่อน (// และ /* */) ไม่งั้นจะจับ (...) ในคอมเมนต์
+kt_code = _re.sub(r"/\*.*?\*/", "", kt, flags=_re.S)
+kt_code = _re.sub(r"//[^\n]*", "", kt_code)
+m = _re.search(r"DEFAULT_NO_PROXY[^=]*=\s*listOf\((.*?)\)\s*\n", kt_code, _re.S)
+assert m, "หา DEFAULT_NO_PROXY ใน Kotlin ไม่เจอ"
+_block = m.group(1)
+kt_ips = set(_re.findall(r'"(\d+\.\d+\.\d+\.\d+)"', _block))
+py_ips = {x for x in core.DEFAULT_NO_PROXY if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", x)}
+missing = py_ips - kt_ips
+assert not missing, f"Android ขาด no_proxy: {missing}"
+
+# 2) http_proxy ต้องเป็น http:// และ socks5 ไป all_proxy (ทั้งสองฝั่ง)
+st_http = core.ProxyState(host="1.2.3.4", port=8080, kind="http", enabled=True)
+env = core.build_env_vars(st_http)
+assert env["http_proxy"].startswith("http://"), env["http_proxy"]
+st_socks = core.ProxyState(host="1.2.3.4", port=1080, kind="socks5", enabled=True)
+env2 = core.build_env_vars(st_socks)
+assert "http_proxy" not in env2, "Python ยังใส่ socks ใน http_proxy"
+assert env2["all_proxy"].startswith("socks5h://"), env2["all_proxy"]
+
+# 3) Kotlin ต้องไม่มี CIDR ในค่าเริ่มต้น
+assert "/8" not in _block, "มี CIDR ใน Android"
+
+# 4) มี URL scheme ถูกต้องใน Kotlin
+assert 'socks5h' in kt and '"http"' in kt
+print("CROSS_OK")
+PYEOF
+)
+[[ $KT_OUT == *"CROSS_OK"* ]] && pass "กฎ Android ตรงกับ Python core (no_proxy/http_proxy/socks5)" \
+  || fail "กฎสองฝั่งไม่ตรงกัน" "$KT_OUT"
+
+# ต้องบอกผู้ใช้ตรง ๆ ว่า Android ตั้ง proxy เองไม่ได้ (ไม่โกหก)
+grep -q "ไม่มี API สาธารณะ\|API ถูกถอด\|ไม่ให้แอปตั้ง proxy" \
+  "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/WifiProxy.kt" \
+  && pass "เอกสารในโค้ดบอกข้อจำกัด Android ตรง ๆ" || fail "ไม่บอกข้อจำกัด Android"
+grep -q "ACTION_WIFI_SETTINGS" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "เปิดหน้า Wi-Fi settings ได้" || fail "ไม่มีปุ่มเปิด settings"
+
+# มี probe (ต้องตรวจว่ามีอะไรฟังจริงก่อน Apply)
+grep -q "fun probe(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyProbe.kt" \
+  && pass "มี probe ตรวจ proxy ก่อนใช้" || fail "ไม่มี probe"
+grep -q "fun scan(" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ProxyProbe.kt" \
+  && pass "มีสแกนหาพอร์ต (ช่วยผู้ใช้ที่จำพอร์ตผิด)" || fail "ไม่มี scan"
+
+# พอร์ตที่ต้องสแกน — ผู้ใช้ขอเพิ่ม 443/8443/22/80 (8080 มีอยู่แล้ว)
+for pn in 443 8443 22 80 8080 10809; do
+  grep -qE "\b$pn\b" "$PR" && pass "สแกนพอร์ต $pn" || fail "ขาดพอร์ต $pn"
+done
+# ต้องแยก "พอร์ตบริการ" ออกจาก "พอร์ต proxy" (ไม่ให้เข้าใจผิด)
+grep -q "SERVICE_PORTS" "$PR" && pass "แยก SERVICE_PORTS (443/8443/80/22)" \
+  || fail "ไม่แยกพอร์ตบริการ"
+grep -q "isServicePort" "$PR" && pass "มี isServicePort() เตือนผู้ใช้" || fail "ไม่มี isServicePort"
+grep -q "servicePortWarning" "$PR" && pass "มีคำเตือนต่อพอร์ต" || fail "ไม่มีคำเตือน"
+grep -q "ProxyRules.isServicePort" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "UI เตือนเมื่อกรอกพอร์ตบริการ" || fail "UI ไม่เตือน"
+grep -q "scannedService" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainViewModel.kt" \
+  && pass "ผลสแกนแยกกลุ่มใน state" || fail "ไม่แยกกลุ่มผลสแกน"
+grep -q "ไม่ได้แปลว่า proxy" "$AND/app/src/main/java/com/motorboy/studio/arenaproxywifi/ui/MainScreen.kt" \
+  && pass "UI อธิบายว่าพอร์ตบริการไม่ใช่ proxy" || fail "UI ไม่อธิบาย"
+
+# unit tests ของ Kotlin ต้องมีจริงและครอบกฎสำคัญ
+TST="$AND/app/src/test/java/com/motorboy/studio/arenaproxywifi/ProxyRulesTest.kt"
+[[ -f $TST ]] && pass "มี unit test ฝั่ง Android" || fail "ไม่มี unit test"
+N=$(grep -c "@Test" "$TST" 2>/dev/null || echo 0)
+[[ $N -ge 20 ]] && pass "unit test ครอบคลุม ($N เคส)" || fail "unit test น้อยเกิน ($N)"
+for k in "socks5 ต้องไม่อยู่ใน http_proxy" "ค่าเริ่มต้นไม่มี CIDR" "PAC" "intToIp"; do
+  grep -q "$k" "$TST" && pass "มีเทสต์: $k" || fail "ขาดเทสต์: $k"
+done
+
+# CI ต้อง build APK ได้
+grep -q "assembleDebug" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI build APK (assembleDebug)" || fail "CI ไม่ได้ build APK"
+grep -q "upload-artifact" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI อัปโหลด APK เป็น artifact" || fail "CI ไม่อัปโหลด APK"
+grep -q "testDebugUnitTest" "$ROOT/.github/workflows/android.yml" \
+  && pass "CI รัน unit test" || fail "CI ไม่รัน unit test"
+
+# ต้องไม่ commit keystore / apk
+grep -qE '^\*\.keystore|^\*\.apk' "$AND/.gitignore" \
+  && pass "gitignore กัน keystore/apk" || fail "ไม่กัน keystore/apk"
 
 group "probe.sh — ตรวจ config ฝั่ง client"
 [[ -f "$ROOT/lib/probe.sh" ]] && pass "มี lib/probe.sh" || fail "ไม่มี lib/probe.sh"

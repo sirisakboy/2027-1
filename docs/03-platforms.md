@@ -99,6 +99,17 @@ gcloud compute firewall-rules create arena-vpn \
 | **Network tier** | Premium ฟรีแค่ 1 GB/เดือน | ตั้งเป็น Standard tier ถ้าเน้นประหยัด |
 | **Free tier** | e2-micro ฟรี 1 เครื่อง (us-central1/us-west1/us-east1) | ต้องเลือก region ให้ตรง |
 
+### 🔴 e2-micro ฟรีจริง แต่มี 3 กับดักที่ทำให้เสียเงิน
+
+| กับดัก | ค่าใช้จ่าย |
+|---|---|
+| **Region ไม่ใช่ us-central1/us-west1/us-east1** | ~$6/เดือน (asia-southeast1 ก็เสีย) |
+| **Boot disk = Balanced** (console ตั้งให้เป็นค่าเริ่มต้น!) | ~$3/เดือน |
+| **External IPv4** — Google ฟรีแค่ 1 ชม./เดือน/บัญชี | ~$3.65/เดือน (**~130 บาท**) |
+
+→ **ขั้นตอนกดตามหน้าจอทีละช่อง:** [docs/11-gcp-freetier.md](11-gcp-freetier.md)
+→ **ตรวจ VM ที่สร้างแล้วว่าฟรีจริงไหม:** `bash tools/gcp-free-check.sh` (รันบน VM)
+
 ### ตรวจว่าเปิดครบหรือยัง
 
 ```bash
