@@ -9,7 +9,7 @@
 | แพ็กเกจ | `com.motorboy.studio.arenaproxywifi` |
 | เวอร์ชัน | 1.0.0 (core 1.1.0) |
 | Android | 7.0 (API 24) ขึ้นไป |
-| ขนาด | ~4 MB (APK debug) |
+| ขนาด | ~14 MB (APK debug, ยังไม่บีบอัด) |
 
 ---
 
@@ -38,10 +38,29 @@
 
 ## ติดตั้ง
 
-### วิธีที่ 1: ดาวน์โหลด APK จาก CI (แนะนำ)
+### วิธีที่ 1: ดาวน์โหลดจาก Releases (แนะนำ — ลิงก์ตรง ไม่ต้องล็อกอิน)
+
+**ลิงก์ตรงล่าสุด:**
+
+```
+https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-1.0.0.apk
+```
+
+1. เปิดลิงก์ข้างบนจากมือถือ (หรือส่งเข้าตัวเองผ่าน LINE/อีเมล)
+2. ไฟล์จะโหลดเป็น `.apk` ทันที — ไม่ต้องแตก zip
+3. เปิดไฟล์ → อนุญาต **"ติดตั้งจากแหล่งที่ไม่รู้จัก"**
+4. (ทางเลือก) โหลด `SHA256SUMS.txt` จากหน้า Releases เพื่อตรวจไฟล์ก่อนติดตั้ง
+
+> ทุกเวอร์ชันอยู่ในหน้า [Releases](../../releases) — แท็ก `android-v<เวอร์ชัน>`
+> ไฟล์จะถูก build ใหม่ทุกครั้งที่ merge เข้า `main` แล้วเทสต์ผ่าน
+
+### วิธีที่ 2: ดาวน์โหลดจาก Actions (สำรอง)
+
+**ข้อควรรู้:** artifact ของ GitHub Actions **ต้องล็อกอิน GitHub เสมอ**
+แม้ repository จะเปิดเป็น public — ถ้าเปิดจากมือถือที่ยังไม่ล็อกอินจะเจอหน้า login
 
 1. ไปที่ **Actions → Android — build APK** ใน GitHub
-2. เลือก run ล่าสุด → **Artifacts** → `ArenaProxyWifi-debug-apk`
+2. เลือก run ล่าสุด → **Artifacts** → `ArenaProxyWifi-debug-apk` (ได้ `.zip`)
 3. แตกไฟล์ได้ `app-debug.apk`
 4. ส่งเข้าเครื่อง Android (USB / Drive / LINE)
 5. เปิด → อนุญาต **"ติดตั้งจากแหล่งที่ไม่รู้จัก"**
@@ -49,7 +68,7 @@
 > APK เซ็นด้วย debug key — ติดตั้งทดสอบได้ แต่ไม่ควรใช้แจกจ่ายจริง
 > (ถ้าจะแจก ให้สร้าง keystore ของคุณเอง)
 
-### วิธีที่ 2: build เอง
+### วิธีที่ 3: build เอง
 
 ```bash
 cd android/arena-proxy-wifi

@@ -11,8 +11,16 @@
 
 ## ดาวน์โหลด APK
 
-GitHub → **Actions** → `Android — build APK` → run ล่าสุด → **Artifacts**
-→ `ArenaProxyWifi-debug-apk`
+**ลิงก์ตรง (ไม่ต้องล็อกอิน — ใช้ได้จากมือถือ):**
+
+```
+https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-1.0.0.apk
+```
+
+หน้ารวมทุกเวอร์ชัน: [Releases](../../releases) · ไฟล์ `SHA256SUMS.txt` ใช้ตรวจไฟล์ได้
+
+> ทางสำรอง: **Actions** → `Android — build APK` → run ล่าสุด → **Artifacts**
+> → `ArenaProxyWifi-debug-apk` (เป็น .zip — **ต้องล็อกอิน GitHub** ถึงจะโหลดได้)
 
 ## Build เอง
 

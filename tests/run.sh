@@ -1098,6 +1098,22 @@ grep -q "upload-artifact" "$ROOT/.github/workflows/android.yml" \
 grep -q "testDebugUnitTest" "$ROOT/.github/workflows/android.yml" \
   && pass "CI รัน unit test" || fail "CI ไม่รัน unit test"
 
+# ลิงก์ดาวน์โหลดตรง: artifact ของ Actions ต้องล็อกอิน → ต้องมี workflow ที่ทำ Release
+REL="$ROOT/.github/workflows/android-release.yml"
+[[ -f $REL ]] && pass "มี workflow สร้าง Release (ลิงก์ดาวน์โหลดตรง)" || fail "ไม่มี workflow release"
+grep -q "gh release create" "$REL" && pass "workflow สร้าง release จริง" || fail "ไม่สร้าง release"
+grep -q "gh release upload" "$REL" && pass "workflow แนบ APK เข้า release" || fail "ไม่แนบ APK"
+grep -q "releases/latest/download" "$REL" && pass "สรุปลิงก์ /releases/latest/download" || fail "ไม่สรุปลิงก์ตรง"
+grep -q "contents: write" "$REL" && pass "release มีสิทธิ์ contents: write" || fail "ขาดสิทธิ์เขียน release"
+grep -q "testDebugUnitTest assembleDebug" "$REL" \
+  && pass "release รัน unit test ก่อนปล่อย APK" || fail "release ไม่รันเทสต์ก่อนปล่อย"
+[[ $(grep -c '^concurrency:' "$REL") -eq 1 ]] && pass "release มี concurrency (กัน build ทับกัน)" || fail "ไม่มี concurrency"
+# เอกสารต้องชี้ลิงก์ตรง ไม่ใช่ให้ไปงมใน Actions อย่างเดียว
+grep -q "releases/latest/download" "$ROOT/docs/12-android-app.md" \
+  && pass "docs/12 มีลิงก์ดาวน์โหลดตรง" || fail "docs/12 ไม่มีลิงก์ตรง"
+grep -q "ต้องล็อกอิน" "$ROOT/docs/12-android-app.md" \
+  && pass "docs/12 เตือนว่า artifact ต้องล็อกอิน" || fail "docs/12 ไม่เตือนเรื่องล็อกอิน"
+
 # ต้องไม่ commit keystore / apk
 grep -qE '^\*\.keystore|^\*\.apk' "$AND/.gitignore" \
   && pass "gitignore กัน keystore/apk" || fail "ไม่กัน keystore/apk"
