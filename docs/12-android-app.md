@@ -43,7 +43,7 @@
 **ลิงก์ตรงล่าสุด:**
 
 ```
-https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-1.0.0.apk
+https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-latest.apk
 ```
 
 1. เปิดลิงก์ข้างบนจากมือถือ (หรือส่งเข้าตัวเองผ่าน LINE/อีเมล)
@@ -53,6 +53,10 @@ https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-1
 
 > ทุกเวอร์ชันอยู่ในหน้า [Releases](../../releases) — แท็ก `android-v<เวอร์ชัน>`
 > ไฟล์จะถูก build ใหม่ทุกครั้งที่ merge เข้า `main` แล้วเทสต์ผ่าน
+>
+> ลิงก์ข้างบนใช้ **ชื่อไฟล์คงที่** (`arena-proxy-wifi-latest.apk`) จึงไม่เปลี่ยน
+> แม้ออกเวอร์ชันใหม่ — ถ้าต้องการเก็บไฟล์ของเวอร์ชันนั้นจริง ๆ ให้โหลดแบบมีเลข
+> เวอร์ชัน เช่น `arena-proxy-wifi-1.0.0.apk` จากหน้า Releases
 
 ### วิธีที่ 2: ดาวน์โหลดจาก Actions (สำรอง)
 

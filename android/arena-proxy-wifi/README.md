@@ -14,7 +14,7 @@
 **ลิงก์ตรง (ไม่ต้องล็อกอิน — ใช้ได้จากมือถือ):**
 
 ```
-https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-1.0.0.apk
+https://github.com/sirisakboy/2027-1/releases/latest/download/arena-proxy-wifi-latest.apk
 ```
 
 หน้ารวมทุกเวอร์ชัน: [Releases](../../releases) · ไฟล์ `SHA256SUMS.txt` ใช้ตรวจไฟล์ได้
