@@ -207,6 +207,8 @@ class ArenaProxyApp:
         self.off_btn.pack(side="left", padx=(10, 0))
         self.sync_btn = self._mk_button(bar, "Sync from Firefox", self.on_sync)
         self.sync_btn.pack(side="left", padx=(10, 0))
+        self.gateway_btn = self._mk_button(bar, "Auto Gateway", self.on_detect_gateway)
+        self.gateway_btn.pack(side="left", padx=(10, 0))
         self.test_btn = self._mk_button(bar, "ทดสอบ", self.on_test)
         self.test_btn.pack(side="left", padx=(10, 0))
 
@@ -294,7 +296,7 @@ class ArenaProxyApp:
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for b in (self.apply_btn, self.off_btn, self.sync_btn, self.test_btn):
+        for b in (self.apply_btn, self.off_btn, self.sync_btn, self.gateway_btn, self.test_btn):
             try:
                 b.configure(state=state)
             except tk.TclError:
@@ -371,6 +373,20 @@ class ArenaProxyApp:
         return all_ok
 
     # ─────────────────────────────── actions ──
+    def on_detect_gateway(self) -> None:
+        """ใช้ gateway ของ Wi-Fi เป็น IP ของโทรศัพท์ที่แชร์ Hotspot."""
+        route = core.detect_default_gateway()
+        if not route:
+            self.log("err", "ตรวจไม่พบ Default Gateway — ตรวจว่า Laptop ต่อ Hotspot อยู่")
+            self.log("info", "ลองเปิด Terminal แล้วตรวจด้วย: ip -4 route show default")
+            return
+        gateway = route["gateway"]
+        self.ip_var.set(gateway)
+        if gateway not in self.state.no_proxy:
+            self.state.no_proxy.append(gateway)
+        self.log("ok", f"พบ Gateway {gateway} ผ่าน {route['interface']} (metric {route['metric']})")
+        self.log("info", "ใส่ Gateway เป็น Proxy Host แล้ว — ตรวจ Port 8080 และกด ทดสอบ ก่อน Apply")
+
     def on_apply(self) -> None:
         st = self.read_form()
         errs = st.validate()
@@ -382,25 +398,27 @@ class ArenaProxyApp:
             except tk.TclError:
                 pass
             return
-        # ★ guard: ถ้าไม่มีอะไรฟังพอร์ตนี้ การตั้ง proxy จะทำให้ "เน็ตหายทั้งเครื่อง"
-        #   (ผู้ใช้เจอกรณีนี้จริง: ตั้ง socks5h://127.0.0.1:8080 แล้ว proxy ยังไม่เปิด)
-        listening = self._port_listening(st.host, int(st.port))
-        if listening is False:
-            self.log("warn", f"ไม่มีโปรแกรมไหนฟัง {st.host}:{st.port} อยู่เลย")
-            self.log("info", "ถ้าตั้ง proxy ตอนนี้ แอปทุกตัวที่เคารพ http_proxy จะต่อไม่ออก")
-            self.log("info", "(Firefox จะยังใช้ได้เพราะตั้ง proxy แยกของตัวเอง — นี่คือสาเหตุที่ดูเหมือน 'บางทีก็ใช้ไม่ได้')")
-            if not self._confirm_apply_without_proxy(st):
-                self.log("info", "ยกเลิกแล้ว — เปิด proxy (v2ray/xray/tor) แล้วกด Apply อีกครั้ง")
-                return
 
-        self.log("head", f"Apply → {st.url()}  (GNOME={st.apply_gnome} XFCE={st.apply_xfce} apt={st.apply_apt})")
+        self.log("head", f"ตรวจปลายทางก่อน Apply → {st.url()}")
         self._set_busy(True)
 
         def work():
             try:
+                # ตรวจ endpoint จริงบนโทรศัพท์/Hotspot ไม่ใช่ตรวจ localhost ของ Laptop
+                reachable, detail = core.probe_tcp(st.host, int(st.port), timeout=4.0)
+                if not reachable:
+                    self.log("err", detail)
+                    self.log("warn", "ยังไม่เปลี่ยนค่า Proxy ของ Kali เพื่อป้องกันอินเทอร์เน็ตหลุด")
+                    self.log("info", "กด Auto Gateway เพื่อใช้ IP ของโทรศัพท์ แล้วตรวจว่า Proxy Server เปิดและอนุญาต LAN")
+                    return
+
+                self.log("ok", detail)
                 res = core.apply_state(st, self.home)
                 self._report(res)
-                self.log("ok", "Apply เสร็จ — เปิด terminal ใหม่เพื่อใช้ http_proxy")
+                if all(x.ok for x in res):
+                    self.log("ok", "Apply เสร็จ — เปิด Terminal ใหม่เพื่อใช้ http_proxy")
+                else:
+                    self.log("warn", "Apply มีบางขั้นตอนไม่สำเร็จ — ตรวจรายการด้านบน")
             except Exception as e:  # noqa: BLE001 — ต้องไม่ทำให้ GUI ตาย
                 self.log("err", f"Apply ล้มเหลว: {e}")
             finally:
