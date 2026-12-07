@@ -66,7 +66,49 @@ arena-proxy --uninstall  # ถอนเมนู + คำสั่ง
 | `bash arena-proxy.sh --cli on 127.0.0.1 8080` | ใช้แบบไม่มีจอ (SSH ได้) |
 | `bash arena-proxy.sh --cli off` / `status` | ปิด / ดูสถานะ |
 
+## ใช้โทรศัพท์เป็น Proxy ผ่าน Mobile Hotspot
+
+เมื่อ Android เป็นเครื่องที่รัน Proxy Server และ Kali เป็นเครื่องลูก ให้ต่อ Kali
+เข้ากับ Hotspot ของโทรศัพท์ก่อน จากนั้นกด **Auto Gateway** เพื่ออ่าน Default Route
+ของเครือข่ายจริง แล้วนำ Gateway ของ Wi-Fi มาใส่ในช่อง IP/Host อัตโนมัติ
+
+ตัวอย่าง (ค่าจริงขึ้นกับโทรศัพท์):
+
+| ค่า | ตัวอย่าง |
+|---|---|
+| Phone Hotspot Gateway | `192.168.43.1` |
+| Proxy Port | `8080` |
+| Protocol | `HTTP` |
+
+**อย่าใช้ IP `100.87.58.222` เป็น IP ของ Hotspot โดยอัตโนมัติ**:
+มันอยู่ในช่วง Shared Address Space `100.64.0.0/10` ซึ่งอาจเป็น address
+จากเครือข่ายผู้ให้บริการหรือ VPN ไม่ได้ยืนยันว่าเป็น IP ที่ Laptop เข้าถึงได้
+ผ่าน Wi-Fi Hotspot
+
+ปุ่ม Auto Gateway จะเลือก physical gateway แทน route ที่วิ่งผ่าน interface
+ประเภท tunnel (เช่น `tun0`, `wg0`) และเพิ่ม gateway ที่ตรวจพบลง `no_proxy`.
+
+ก่อน Apply โปรแกรมจะลองเปิด TCP ไปยัง Host:Port จริงจาก Kali ก่อน
+ถ้าเชื่อมต่อไม่ได้ จะ **ไม่เปลี่ยน Proxy ของระบบ** เพื่อป้องกันการตั้งค่าผิดแล้วทำให้
+เบราว์เซอร์/แอปอื่นไม่มีอินเทอร์เน็ต
+
+ถ้า Auto Gateway หาไม่เจอ:
+1. ตรวจว่า Kali เชื่อมต่อ Hotspot ของโทรศัพท์อยู่
+2. รัน `ip -4 route show default` ใน Terminal
+3. ตรวจว่าแอป Proxy บนโทรศัพท์เปิดบริการ HTTP และอนุญาตการเชื่อมต่อจาก LAN
+4. ใช้ Host/Port ที่แสดงในแอป Proxy ของโทรศัพท์ แล้วกด **ทดสอบ**
+
+> Gateway detection เป็นการเดาจาก routing table ของ Kali เท่านั้น
+> หากเปิด VPN บน Laptop หรือมีหลาย network พร้อมกัน ให้ตรวจ interface ที่แสดงใน log
+> และยืนยันผลด้วยปุ่ม **ทดสอบ** ก่อน Apply เสมอ
+
 ## ปุ่มต่าง ๆ ทำอะไร
+
+### Auto Gateway
+
+ค้นหา gateway ของ physical network จาก `ip -4 route show default`
+โดยจัดลำดับ Wi-Fi ก่อน tunnel/VPN route แล้วใส่ IP ที่พบลง Host
+ไม่เปิด Proxy ให้อัตโนมัติ
 
 ### Apply
 
