@@ -16,6 +16,7 @@ Arena Proxy — core logic (ไม่ผูกกับ GUI)
 from __future__ import annotations
 
 import json
+import ipaddress
 import os
 import re
 import shutil
@@ -148,6 +149,78 @@ def run(cmd: Sequence[str], *, timeout: int = 10, check: bool = False) -> subpro
 
 def have(cmd: str) -> bool:
     return shutil.which(cmd) is not None
+
+
+_TUNNEL_IFACE_RE = re.compile(
+    r"^(?:lo|tun\d*|tap\d*|wg\d*|ppp\d*|tailscale\d*|zt[a-z0-9]*|"
+    r"docker\\d*|br-[a-f0-9]+|virbr\\d*|podman\\d*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_default_gateway(
+    output: str, *, wireless_interfaces: Iterable[str] = (),
+) -> dict | None:
+    """เลือก gateway ของเครือข่ายจริง โดยให้ Wi-Fi มาก่อน tunnel/VPN route.
+
+    รองรับหลาย default route: เมื่อ VPN เพิ่ม default route เข้ามา
+    ต้องไม่เผลอเอา IP ของ tunnel มาใส่เป็น proxy host แทน gateway มือถือ.
+    """
+    wireless = set(wireless_interfaces)
+    candidates: list[tuple[tuple[int, int, int], dict]] = []
+    for line in output.splitlines():
+        fields = line.split()
+        if not fields or fields[0] != "default" or "via" not in fields or "dev" not in fields:
+            continue
+        try:
+            gateway = fields[fields.index("via") + 1]
+            interface = fields[fields.index("dev") + 1]
+            ipaddress.IPv4Address(gateway)
+        except (ValueError, IndexError):
+            continue
+        metric = 0
+        if "metric" in fields:
+            try:
+                metric = int(fields[fields.index("metric") + 1])
+            except (ValueError, IndexError):
+                metric = 0
+        is_tunnel = bool(_TUNNEL_IFACE_RE.match(interface))
+        is_wireless = interface in wireless
+        score = (1 if is_tunnel else 0, 0 if is_wireless else 1, metric)
+        candidates.append((score, {
+            "gateway": gateway, "interface": interface, "metric": metric,
+            "is_wireless": is_wireless, "is_tunnel": is_tunnel,
+        }))
+    # Do not guess the phone address from a VPN-only route (for example 100.64.0.0/10).
+    physical = [item for item in candidates if not item[1]["is_tunnel"]]
+    return min(physical, key=lambda item: item[0])[1] if physical else None
+
+
+def detect_default_gateway() -> dict | None:
+    """อ่าน gateway จาก kernel route table; คืน None ถ้าตรวจไม่ได้."""
+    if not have("ip"):
+        return None
+    wireless = {
+        p.parent.name for p in Path("/sys/class/net").glob("*/wireless")
+    }
+    result = run(["ip", "-4", "route", "show", "default"], timeout=3)
+    if result.returncode != 0:
+        return None
+    return parse_default_gateway(result.stdout or "", wireless_interfaces=wireless)
+
+
+def probe_tcp(host: str, port: int, timeout: float = 4.0) -> tuple[bool, str]:
+    """ตรวจ TCP ไปยัง proxy endpoint จริง (รวม host ที่เป็นเครื่องอื่นใน LAN)."""
+    import socket
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True, f"TCP {host}:{port} reachable"
+    except ConnectionRefusedError:
+        return False, f"Connection refused: {host}:{port}"
+    except socket.timeout:
+        return False, f"Timeout: {host}:{port}"
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
 
 
 # ─────────────────────────────────────────── gsettings (GNOME) ──

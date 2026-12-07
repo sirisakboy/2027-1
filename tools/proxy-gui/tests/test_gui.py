@@ -77,6 +77,9 @@ class FakeSystem:
     def install(self):
         core.run = self.run          # type: ignore[assignment]
         core.have = self.have        # type: ignore[assignment]
+        # GUI Apply now probes the remote phone proxy before changing system settings.
+        # Default to reachable for tests that exercise the successful Apply path.
+        core.probe_tcp = lambda host, port, timeout=4.0: (True, f"TCP {host}:{port} reachable")  # type: ignore[assignment]
         return self
 
     def run(self, cmd, *, timeout=10, check=False):
@@ -647,6 +650,19 @@ def test_gui():
     ok("Apply บันทึกสถานะ enabled", core.load_state(app2.home).enabled)
     ok("สวิตช์เปลี่ยนเป็น ON", app2.toggle.cget("text") == "ON", app2.toggle.cget("text"))
 
+    # TCP ไปยังโทรศัพท์ไม่ถึง → ต้องไม่เปลี่ยน proxy/config ของระบบ
+    root2b, app2b = make_app()
+    sysc2b = FakeSystem().install()
+    core.probe_tcp = lambda host, port, timeout=4.0: (False, f"Timeout: {host}:{port}")
+    app2b.ip_var.set("192.168.43.1")
+    app2b.port_var.set("8080")
+    app2b.on_apply()
+    wait_for(root2b, app2b, "ยังไม่เปลี่ยนค่า Proxy")
+    eq("Proxy ปลายทางไม่ถึง → ไม่รันคำสั่งระบบ", len(sysc2b.calls), 0)
+    eq("Proxy ปลายทางไม่ถึง → state ยัง disabled", core.load_state(app2b.home).enabled, False)
+    ok("Proxy ปลายทางไม่ถึง → แจ้ง Timeout", "Timeout" in app2b.log_txt.content)
+    core.probe_tcp = lambda host, port, timeout=4.0: (True, f"TCP {host}:{port} reachable")
+
     group("16. GUI — ค่าผิดต้องไม่ยิงคำสั่ง")
     root3, app3 = make_app()
     sysc3 = FakeSystem().install()
@@ -723,9 +739,10 @@ def test_gui():
     app8.ip_var.set("10.1.1.1")
     app8.port_var.set("8080")
     app8.on_apply()
-    wait_for(root8, app8, ("Apply เสร็จ", "ล้มเหลว"))
-    ok("ทั้ง gsettings/xfconf พัง → GUI ยังอยู่และรายงาน", "Apply เสร็จ" in app8.log_txt.content
-       or "ล้มเหลว" in app8.log_txt.content, app8.log_txt.content[-300:])
+    wait_for(root8, app8, ("Apply เสร็จ", "Apply มีบางขั้นตอน", "ล้มเหลว"))
+    ok("ทั้ง gsettings/xfconf พัง → GUI ยังอยู่และรายงาน",
+       any(x in app8.log_txt.content for x in ("Apply เสร็จ", "Apply มีบางขั้นตอน", "ล้มเหลว")),
+       app8.log_txt.content[-300:])
     ok("ยังกดปุ่มต่อได้", str(app8.apply_btn.cget("state")) != "disabled")
 
     group("20. CLI entry point")
