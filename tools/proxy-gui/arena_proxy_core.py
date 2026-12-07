@@ -191,7 +191,9 @@ def parse_default_gateway(
             "gateway": gateway, "interface": interface, "metric": metric,
             "is_wireless": is_wireless, "is_tunnel": is_tunnel,
         }))
-    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+    # Do not guess the phone address from a VPN-only route (for example 100.64.0.0/10).
+    physical = [item for item in candidates if not item[1]["is_tunnel"]]
+    return min(physical, key=lambda item: item[0])[1] if physical else None
 
 
 def detect_default_gateway() -> dict | None:
