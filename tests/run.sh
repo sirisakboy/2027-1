@@ -458,6 +458,29 @@ for f in arena_proxy_core.py arena_proxy_gui.py; do
   python3 -m py_compile "$ROOT/tools/proxy-gui/$f" 2>/dev/null \
     && pass "$f compile ผ่าน" || fail "$f compile ไม่ผ่าน"
 done
+
+# ตรวจเลือก gateway มือถือ ไม่ใช้ IP จาก VPN tunnel แทน
+if PYTHONPATH="$ROOT/tools/proxy-gui" python3 - <<'PY'
+import arena_proxy_core as core
+
+routes = """default via 100.87.58.222 dev tun0 metric 5
+default via 192.168.43.1 dev wlan0 proto dhcp metric 600
+default via 10.0.0.1 dev eth0 metric 100
+"""
+found = core.parse_default_gateway(routes, wireless_interfaces={"wlan0"})
+assert found and found["gateway"] == "192.168.43.1", found
+assert found["interface"] == "wlan0" and found["is_wireless"]
+assert core.parse_default_gateway(
+    "default via 100.87.58.222 dev tun0 metric 5"
+) is None
+assert core.parse_default_gateway("unreachable default") is None
+print("HOTSPOT_GATEWAY_OK")
+PY
+then
+  pass "Auto Gateway เลือก IP Hotspot แทน VPN tunnel (รวมกรณีมีแต่ tunnel)"
+else
+  fail "Auto Gateway route selection ไม่ผ่าน"
+fi
 [[ -x "$ROOT/tools/proxy-gui/arena-proxy.sh" ]] && pass "arena-proxy.sh รันได้" || fail "arena-proxy.sh ไม่มีสิทธิ์รัน"
 
 # CLI ต้องทำงานได้โดยไม่ต้องมีจอ
