@@ -739,9 +739,10 @@ def test_gui():
     app8.ip_var.set("10.1.1.1")
     app8.port_var.set("8080")
     app8.on_apply()
-    wait_for(root8, app8, ("Apply เสร็จ", "ล้มเหลว"))
-    ok("ทั้ง gsettings/xfconf พัง → GUI ยังอยู่และรายงาน", "Apply เสร็จ" in app8.log_txt.content
-       or "ล้มเหลว" in app8.log_txt.content, app8.log_txt.content[-300:])
+    wait_for(root8, app8, ("Apply เสร็จ", "Apply มีบางขั้นตอน", "ล้มเหลว"))
+    ok("ทั้ง gsettings/xfconf พัง → GUI ยังอยู่และรายงาน",
+       any(x in app8.log_txt.content for x in ("Apply เสร็จ", "Apply มีบางขั้นตอน", "ล้มเหลว")),
+       app8.log_txt.content[-300:])
     ok("ยังกดปุ่มต่อได้", str(app8.apply_btn.cget("state")) != "disabled")
 
     group("20. CLI entry point")
