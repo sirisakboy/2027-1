@@ -152,7 +152,7 @@ def have(cmd: str) -> bool:
 
 
 _TUNNEL_IFACE_RE = re.compile(
-    r"^(?:lo|tun\\d*|tap\\d*|wg\\d*|ppp\\d*|tailscale\\d*|zt[a-z0-9]*|"
+    r"^(?:lo|tun\d*|tap\d*|wg\d*|ppp\d*|tailscale\d*|zt[a-z0-9]*|"
     r"docker\\d*|br-[a-f0-9]+|virbr\\d*|podman\\d*)$",
     re.IGNORECASE,
 )
